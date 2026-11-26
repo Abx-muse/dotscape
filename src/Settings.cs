@@ -4,7 +4,7 @@ namespace Dotscape;
 
 public sealed class Settings
 {
-    public static readonly string[] SceneNames = { "夜の高速", "夕暮れの高速", "夕方の海", "夜の海", "トンネル", "夜の電車", "雨の窓" };
+    public static readonly string[] SceneNames = { "夜の高速", "夕暮れの高速", "夕方の海", "夜の海", "トンネル", "夜の電車", "雨の窓", "夜のガソリンスタンド", "真上から見た高速", "ネオンの街" };
 
     /// <summary>0 以上 = そのシーンに固定、-1 = 順番に流す</summary>
     public int Scene { get; set; } = 0;

@@ -35,12 +35,12 @@ sealed class Widget
     IntPtr hook;
     readonly System.Windows.Forms.Timer poll;
 
-    const int BW = 272, BH = 86;
+    const int BW = 368, BH = 86;
     const int RowTop = 28, RowBottom = 62;
-    const int IdCycle = 7, IdPause = 10, IdPitch = 20;
+    const int IdCycle = 30, IdPause = 31, IdPitch = 40;
     static readonly float[] Pitches = { 8f, 11f, 15f, 21f };
     static readonly string[] PitchNames = { "細かい", "ふつう", "粗い", "とても粗い" };
-    static readonly float[] PitchX = { 190f, 207f, 226f, 248f };
+    static readonly float[] PitchX = { 286f, 303f, 322f, 344f };
     static readonly float[] PitchR = { 1.8f, 2.8f, 4.0f, 5.6f };
 
     static Widget current;
@@ -78,6 +78,10 @@ sealed class Widget
     {
         var p = ScreenPos();
         k = DpiAt(p.X + 20, p.Y + 20);
+        // 画面からはみ出さないように寄せる（大きさが変わったときのため）
+        var wa = Screen.FromPoint(new Point(p.X + 20, p.Y + 20)).WorkingArea;
+        p.X = Math.Clamp(p.X, wa.Left, Math.Max(wa.Left, wa.Right - W));
+        p.Y = Math.Clamp(p.Y, wa.Top, Math.Max(wa.Top, wa.Bottom - H));
         lock (gate) { rect = new Rectangle(p.X, p.Y, W, H); anyVersion++; }
         Render();
         if (hook == IntPtr.Zero)
@@ -178,7 +182,7 @@ sealed class Widget
         int n = Settings.SceneNames.Length;
         for (int i = 0; i <= n; i++)
         {
-            float cx = i < n ? SceneX(i) : SceneX(IdCycle), cy = RowTop;
+            float cx = SceneX(i), cy = RowTop;
             if (i < n) DrawSceneIcon(g, i, cx, cy, 11f);
             else DrawCycleIcon(g, cx, cy, 11f);
             int id = i < n ? i : IdCycle;
@@ -209,7 +213,7 @@ sealed class Widget
         using (var f = new Font("Yu Gothic UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
         using (var tb = new SolidBrush(Color.FromArgb(215, 236, 236, 242)))
         using (var sf = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-            g.DrawString(label, f, tb, new RectangleF(44, RowBottom - 12, 128, 24), sf);
+            g.DrawString(label, f, tb, new RectangleF(44, RowBottom - 12, 222, 24), sf);
 
         for (int i = 0; i < Pitches.Length; i++)
         {
@@ -318,6 +322,26 @@ sealed class Widget
                 if (band && h > 0.45f) return (0.75f, h > 0.82f ? Color.FromArgb(205, 225, 255) : Color.FromArgb(255, 190, 120));
                 return (v > 0.45f ? 0.12f : 0.05f, Color.FromArgb(200, 140, 170));
             }
+            case 7: // 夜のガソリンスタンド：蛍光灯の屋根と赤い帯
+            {
+                if (v > -0.45f && v < -0.25f && MathF.Abs(u) < 0.8f) return (0.7f, Color.FromArgb(255, 80, 70));
+                if (v > -0.25f && v < -0.05f && MathF.Abs(u) < 0.8f) return (0.95f, Color.FromArgb(200, 255, 240));
+                if (v > 0.2f) return (0.10f + 0.35f * G(u, 0.6f) * G(v - 0.45f, 0.25f), Color.FromArgb(170, 230, 215));
+                return (0.05f, Color.FromArgb(90, 130, 140));
+            }
+            case 8: // 真上から見た高速：斜めの道に白と赤の灯り
+            {
+                float d = (u * 0.9f - v * 0.45f);
+                if (MathF.Abs(d) < 0.30f) { float h = Hash(i, j); return (h > 0.6f ? 0.9f : 0.22f, h > 0.8f ? Color.FromArgb(255, 70, 50) : Color.FromArgb(255, 235, 210)); }
+                return (Hash(i, j) > 0.85f ? 0.35f : 0.05f, Color.FromArgb(255, 170, 100));
+            }
+            case 9: // ネオンの街：赤い空とビルの影
+            {
+                float top = 0.05f + 0.35f * Hash(i, 3);
+                if (v > top) { float h = Hash(i, j); return (h > 0.6f ? 0.75f : 0.06f, h > 0.85f ? Color.FromArgb(90, 240, 255) : h > 0.75f ? Color.FromArgb(255, 60, 150) : Color.FromArgb(255, 180, 120)); }
+                return (0.30f + 0.3f * (v + 1f) * 0.5f, Color.FromArgb(230, 60, 110));
+            }
+            case 6:
             default: // 雨の窓：にじんだ街の灯り
             {
                 float a = G(MathF.Sqrt((u + 0.35f) * (u + 0.35f) + (v - 0.2f) * (v - 0.2f)), 0.32f);
@@ -338,7 +362,7 @@ sealed class Widget
         if (MathF.Abs(y - RowTop) < 15)
         {
             for (int i = 0; i < n; i++) if (MathF.Abs(x - SceneX(i)) < 15) return i;
-            if (MathF.Abs(x - SceneX(IdCycle)) < 15) return IdCycle;
+            if (MathF.Abs(x - SceneX(n)) < 15) return IdCycle;
         }
         if (MathF.Abs(y - RowBottom) < 14)
         {

@@ -13,8 +13,10 @@ PC のホーム画面（デスクトップ）に置く、動く壁紙。夜の�
 | ![夜の高速](docs/night-highway.png) 夜の高速 | ![夕暮れの高速](docs/dusk-highway.png) 夕暮れの高速 |
 | ![夜の海](docs/night-sea.png) 夜の海 | ![トンネル](docs/tunnel.png) トンネル |
 | ![夜の電車](docs/night-train.png) 夜の電車 | ![雨の窓](docs/rainy-window.png) 雨の窓 |
+| ![夜のガソリンスタンド](docs/gas-station.png) 夜のガソリンスタンド | ![真上から見た高速](docs/aerial-highway.png) 真上から見た高速 |
+| ![ネオンの街](docs/neon-city.png) ネオンの街 | |
 
-7つのシーンのどれかに固定するか、10分ごとに順番に流す。切り替えは3秒かけてゆっくり混ざる。
+10のシーンのどれかに固定するか、10分ごとに順番に流す。切り替えは3秒かけてゆっくり混ざる。
 
 ## できること
 
@@ -56,7 +58,7 @@ $env:DOTSCAPE_SHADERS = "$PWD\shaders"
 .\bin\Release\net9.0-windows\Dotscape.exe --snapshot 2 60 1920 1080 out
 ```
 
-シーン番号（0〜6）、秒、幅、高さ、出力ファイル名の頭を渡すと、その瞬間を PNG に書き出す。`DOTSCAPE_SHADERS` を指定すると、ビルドし直さなくてもシェーダーの変更が反映される。
+シーン番号（0〜9）、秒、幅、高さ、出力ファイル名の頭を渡すと、その瞬間を PNG に書き出す。`DOTSCAPE_SHADERS` を指定すると、ビルドし直さなくてもシェーダーの変更が反映される。
 
 ## ライセンス
 
