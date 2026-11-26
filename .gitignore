@@ -1,0 +1,8 @@
+bin/
+obj/
+app/
+snap/
+*.log
+dotscape-settings.json
+.vs/
+*.user
