@@ -43,6 +43,50 @@ float pulseF(float x, float fw, float P, float D) {
 float blob(vec2 d, float r) { r = max(r, uCell * 0.7); return exp(-dot(d, d) / (r * r)); }
 
 // 星（画面に固定した格子に散らす）
+// ================================================================
+// 作り直し版の共通部品（3D のカメラ・箱の当たり判定・光の粒）
+// ================================================================
+struct Cam { vec3 ro, r, u, f; };
+
+/// yaw: 右向きが正、pitch: 下向きが正
+Cam makeCam(vec3 ro, float yaw, float pitch) {
+    vec3 f = vec3(sin(yaw) * cos(pitch), -sin(pitch), cos(yaw) * cos(pitch));
+    vec3 r = normalize(vec3(cos(yaw), 0.0, -sin(yaw)));
+    vec3 u = cross(f, r);
+    return Cam(ro, r, u, f);
+}
+vec3 camDir(Cam c, vec2 p) { return normalize(c.r * p.x + c.u * p.y + c.f * HF); }
+bool camProj(Cam c, vec3 P, out vec2 s, out float z) {
+    vec3 v = P - c.ro;
+    z = dot(v, c.f);
+    s = vec2(dot(v, c.r), dot(v, c.u)) * HF / max(z, 1e-3);
+    return z > 0.3;
+}
+
+float iBox(vec3 ro, vec3 rd, vec3 c, vec3 h, out vec3 n) {
+    vec3 m = 1.0 / rd;
+    vec3 k = abs(m) * h;
+    vec3 o = ro - c;
+    vec3 t1 = -m * o - k, t2 = -m * o + k;
+    float tN = max(max(t1.x, t1.y), t1.z), tF = min(min(t2.x, t2.y), t2.z);
+    if (tN > tF || tN < 0.0) return -1.0;
+    n = -sign(rd) * step(t1.yzx, t1.xyz) * step(t1.zxy, t1.xyz);
+    return tN;
+}
+
+/// 光の粒（芯＋にじみ）
+vec3 glowSprite(vec2 p, vec2 L, float r, vec3 c, float I) {
+    return c * I * (blob(p - L, r) + 0.10 * blob(p - L, r * 4.0 + uCell * 1.5));
+}
+
+/// レイが光源の近くを通るぶんの、空気のにじみ
+float scatter(vec3 ro, vec3 rd, vec3 L, float tmax, float r) {
+    float tc = clamp(dot(L - ro, rd), 0.0, tmax);
+    vec3 q = ro + rd * tc - L;
+    return r * r / (dot(q, q) + r * r);
+}
+
+
 vec3 stars(vec2 q, float t, float amount) {
     float cs = uCell * 2.4;
     vec2 id = floor(q / cs);
@@ -322,258 +366,103 @@ vec3 sea(vec2 p, float t, float night) {
 }
 
 
-// ------------------------------------------------------------------
-// トンネル（天井の両肩にナトリウム灯が並ぶ。断面は面取りした箱）
-// ------------------------------------------------------------------
-vec3 tunnel(vec2 p, float t) {
-    float px = 1.0 / uRes.y;
-    float v = 24.0, s = t * v;
-    float hy = 0.03 + 0.0012 * sin(t * 1.31) + 0.0007 * sin(t * 3.07);
-    float sway = 0.035 * sin(t * 0.043) + 0.015 * sin(t * 0.11 + 1.0);   // ゆるいカーブ
-    float sx = p.x - sway, sy = p.y;
-    float camH = 1.25;
-    const float XL = -3.3, XR = 6.9, H = 6.4, CH = 1.9;
-    vec3 sod = vec3(1.0, 0.55, 0.18);
-
-    float dx = sx / HF, dy = (sy - hy) / HF;
-    float z = 1e5, d0 = 1.0;
-    int surf = -1;
-    if (dy < 0.0) { float zz = -camH / dy; if (zz < z) { z = zz; surf = 0; d0 = camH; } }
-    if (dy > 0.0) { float zz = (H - camH) / dy; if (zz < z) { z = zz; surf = 1; d0 = H - camH; } }
-    if (dx < 0.0) { float zz = XL / dx; if (zz < z) { z = zz; surf = 2; d0 = -XL; } }
-    if (dx > 0.0) { float zz = XR / dx; if (zz < z) { z = zz; surf = 3; d0 = XR; } }
-    float cR = XR + H - CH - camH, cL = -XL + H - CH - camH;
-    if (dx + dy > 0.0) { float zz = cR / (dx + dy); if (zz < z) { z = zz; surf = 4; d0 = cR * 0.7071; } }
-    if (-dx + dy > 0.0) { float zz = cL / (-dx + dy); if (zz < z) { z = zz; surf = 5; d0 = cL * 0.7071; } }
-
-    float wx = dx * z, wy = camH + dy * z;
-    float wz = z + s;                                // トンネルに沿った位置（手前へ流れる）
-    float dz = z * z * px / (HF * d0);               // 1画素が覆う奥行き
-    float fc = z * px / HF * 1.5;                    // 1画素が覆う断面方向の幅
-    float pool = 0.75 + 0.25 * cos(6.2832 * wz / 4.0) * exp(-dz);
-
-    vec3 col;
-    if (surf == 0) {
-        // 路面
-        vec3 g = vec3(0.006, 0.006, 0.007) + sod * 0.008 * pool;
-        float hl = exp(-pow(wx / (1.4 + z * 0.05), 2.0)) * smoothstep(2.0, 8.0, z) * exp(-z / 28.0);
-        g += vec3(1.0, 0.9, 0.75) * hl * 0.06;
-        float lb = 0.05 + 0.40 * exp(-z / 38.0);
-        g += vec3(0.92, 0.92, 0.86) * (boxLine(wx + 1.8, 0.07, fc) + boxLine(wx - 5.4, 0.07, fc)) * lb;
-        g += vec3(1.0, 0.70, 0.15) * boxLine(wx - 1.8, 0.07, fc) * lb * 1.1;   // 車線変更禁止の黄色い線
-        // 路面に映る灯りの帯
-        g += sod * 0.025 * (exp(-pow((wx - (XR - CH * 0.5)) / 2.2, 2.0)) + exp(-pow((wx - (XL + CH * 0.5)) / 2.2, 2.0))) * pool;
-        col = g;
-    } else if (surf == 2 || surf == 3) {
-        // 壁: 1〜4m はタイルで明るく、継ぎ目が縦に流れる
-        float tile = smoothstep(0.9, 1.05, wy) * (1.0 - smoothstep(3.9, 4.05, wy));
-        float seam = pulseF(wz, dz, 2.5, 0.12);
-        float albedo = mix(0.32, 1.0, tile) * (1.0 - 0.6 * seam * tile);
-        float up = 0.55 + 0.45 * smoothstep(0.0, H, wy);
-        col = sod * 0.15 * albedo * up * pool * (0.55 + 0.45 * exp(-z / 120.0));
-        col += vec3(0.9, 0.9, 0.85) * boxLine(wy - 0.95, 0.06, fc) * 0.05;  // 腰の白い帯
-        // 非常口（左・緑）と消火栓の赤ランプ（右）
-        float e = mod(wz + (surf == 2 ? 0.0 : 25.0), 50.0) - 25.0;
-        float rr = max(0.28, dz * 0.7);
-        if (surf == 2) col += vec3(0.15, 1.0, 0.45) * 0.9 * exp(-(e * e + pow((wy - 2.6) * 1.6, 2.0)) / (rr * rr)) * (0.28 / rr);
-        else col += vec3(1.0, 0.12, 0.08) * 0.9 * exp(-(e * e + pow(wy - 1.2, 2.0)) / (rr * rr)) * (0.28 / rr);
-    } else if (surf == 1) {
-        col = sod * 0.022 * pool;
-        // ジェットファン（100m おきの黒い影）
-        float jf = pulseF(wz + 40.0, dz, 100.0, 5.0) * boxLine(wx - 1.8, 1.2, fc);
-        col *= 1.0 - 0.8 * jf;
-    } else {
-        // 面取り部（照明が付いている所）
-        float u = (surf == 4) ? (wx - (XR - CH * 0.5)) : (wx - (XL + CH * 0.5));
-        u *= 1.4142;
-        float lamp = boxLine(u, 0.20, fc) * pulseF(wz, dz, 4.0, 1.6);
-        col = sod * 0.07 * pool + sod * 3.2 * lamp + vec3(1.0, 0.8, 0.6) * 1.5 * lamp * exp(-z / 40.0);
-    }
-    // 排気のもや（遠くほど橙に霞む）
-    float fog = 1.0 - exp(-z / 260.0);
-    col = mix(col, sod * 0.13, fog);
-
-    // 手前の灯具のまぶしさ
-    float lp = mod(s, 4.0);
-    for (int side = 0; side < 2; side++) {
-        float lx = side == 0 ? XR - CH * 0.5 : XL + CH * 0.5;
-        for (int n = 0; n < 24; n++) {
-            float zn = float(n) * 4.0 + 4.0 - lp + 0.8;
-            vec2 L = vec2(lx * HF / zn + sway, hy + (H - CH * 0.5 - camH) * HF / zn);
-            col += sod * (0.22 / (1.0 + zn / 25.0)) * blob(p - L, min(1.2 * HF / zn, 0.12));
-        }
-    }
-
-    // 前の車のテールランプ（路面に映り込む）
-    vec3 red = vec3(1.0, 0.06, 0.04);
-    float below = step(sy, hy);
-    for (int i = 0; i < 4; i++) {
-        float lane = (i == 1 || i == 3) ? 3.6 : 0.0;
-        float zc;
-        if (i == 0) zc = 60.0 + 22.0 * sin(t * 0.047);
-        else if (i == 1) zc = mod(t * 2.2 + 70.0, 380.0) - 15.0;
-        else if (i == 2) zc = 170.0 + 40.0 * sin(t * 0.029 + 1.3);
-        else zc = 280.0 + 60.0 * sin(t * 0.019 + 3.0);
-        if (zc < 3.0) continue;
-        float brake = (i == 0) ? smoothstep(-0.2, -0.7, cos(t * 0.047)) : 0.0;
-        float I = (1.2 + 1.3 * brake) / (1.0 + zc / 90.0) * (0.35 + 0.65 * exp(-zc / 300.0));
-        float yy = hy + (0.85 - camH) * HF / zc;
-        float gy = hy - camH * HF / zc;
-        float my = hy - (0.85 + camH) * HF / zc;
-        for (int sg = -1; sg <= 1; sg += 2) {
-            vec2 L = vec2((lane + 0.72 * float(sg)) * HF / zc + sway, yy);
-            col += red * I * blob(p - L, 0.10 * HF / zc);
-            col += red * I * 0.12 * blob(p - L, 0.7 * HF / zc + uCell);
-            float w = max(0.12 * HF / zc, uCell * 0.5);
-            float ry = (sy - my) / max((gy - my) * 2.0, uCell);
-            col += red * I * 0.25 * exp(-pow((p.x - L.x) / w, 2.0) - ry * ry) * below;
-        }
-    }
-    return col;
-}
-
-// ------------------------------------------------------------------
-// 夜の電車の窓（横に流れる街の灯り。近いものほど速い）
-// ------------------------------------------------------------------
 float rrect(vec2 q, vec2 b, float r) { vec2 d = abs(q) - b + r; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r; }
-
-vec3 train(vec2 p, float t) {
-    float px = 1.0 / uRes.y;
-    // レールの継ぎ目でかすかに揺れる
-    float joint = fract(t / 0.82);
-    float bob = 0.0016 * exp(-joint * 9.0) * sin(joint * 40.0) + 0.0008 * sin(t * 1.7);
-    vec2 q = vec2(p.x, p.y + bob);
-    float hy = -0.13;
-    float e = q.y - hy;
-
-    // 空（街明かりでほんのり赤紫）
-    vec3 col = mix(vec3(0.13, 0.068, 0.10), vec3(0.008, 0.010, 0.024), smoothstep(0.0, 0.42, e));
-
-    // 遠くのビル群（ゆっくり）
-    float xf = q.x + t * 0.012;
-    float cw = 1.0 / 26.0;
-    float bf = floor(xf / cw);
-    float hfar = hy + 0.02 + 0.10 * pow(hash11(bf * 1.7 + 3.0), 2.2);
-    if (hash11(bf * 5.3) > 0.965) hfar += 0.07;
-    if (q.y < hfar) {
-        col = vec3(0.030, 0.024, 0.040);
-        vec2 g = vec2(xf, q.y) / (uCell * 1.15);
-        vec2 id = floor(g);
-        float h = hash21(id + 11.0);
-        if (h > 0.80) {
-            vec2 c = (id + 0.5) * uCell * 1.15;
-            col += mix(vec3(1.0, 0.72, 0.42), vec3(0.80, 0.88, 1.0), step(0.93, h)) * 0.22 * blob(vec2(xf, q.y) - c, uCell * 0.3);
-        }
-    }
-    // 鉄塔の赤い航空灯
-    for (int j = -1; j <= 1; j++) {
-        float b = bf + float(j);
-        if (hash11(b * 5.3) > 0.965) {
-            float top = hy + 0.02 + 0.10 * pow(hash11(b * 1.7 + 3.0), 2.2) + 0.07;
-            vec2 L = vec2((b + 0.5) * cw, top + 0.004);
-            float blink = 0.25 + 0.75 * smoothstep(0.6, 1.0, sin(t * 2.2 + b));
-            col += vec3(1.0, 0.08, 0.05) * blink * 0.9 * blob(vec2(xf, q.y) - L, uCell * 0.4);
-        }
-    }
-
-    // 中くらいのビル（窓の灯り）
-    float xm = q.x + t * 0.085;
-    float cwm = 0.19;
-    float bm = floor(xm / cwm);
-    float lx = fract(xm / cwm) * cwm;
-    float wb = cwm * (0.62 + 0.3 * hash11(bm * 2.3));
-    float hm = hy + 0.08 + 0.30 * pow(hash11(bm * 7.1 + 1.0), 1.4);
-    if (lx < wb && q.y < hm) {
-        col = vec3(0.036, 0.030, 0.042);
-        vec2 cell = vec2(0.034, 0.046);
-        vec2 wq = vec2(lx, q.y - hy) / cell;
-        vec2 wid = floor(wq);
-        vec2 wf = fract(wq) - 0.5;
-        float lit = hash21(wid + bm * 13.0);
-        float on = step(0.58, lit);
-        float aa = uCell * 0.35 / cell.x;
-        float win = smoothstep(0.30 + aa, 0.30 - aa, abs(wf.x)) * smoothstep(0.26 + aa, 0.26 - aa, abs(wf.y));
-        vec3 wc = lit > 0.85 ? vec3(0.78, 0.92, 1.0) : (lit > 0.78 ? vec3(0.85, 1.0, 0.85) : vec3(1.0, 0.74, 0.42));
-        if (lx < wb - 0.008 && q.y < hm - 0.012) col += wc * win * on * 0.50;
-    }
-
-    // 下を走る道路: 街灯と車のライト（横に伸びる）
-    float roadY = hy - 0.11;
-    float xs = q.x + t * 0.30;
-    float sp = 0.20;
-    float si = floor(xs / sp);
-    for (int j = -1; j <= 1; j++) {
-        float c = (si + float(j) + 0.5) * sp;
-        vec2 d = vec2(xs - c, q.y - (roadY + 0.075));
-        col += vec3(1.0, 0.56, 0.20) * 0.9 * exp(-d.x * d.x / pow(uCell * 0.6 + 0.012, 2.0) - d.y * d.y / pow(uCell * 0.7, 2.0));
-        col += vec3(1.0, 0.56, 0.20) * 0.06 * exp(-pow((xs - c) / 0.07, 2.0) - pow((q.y - roadY) / 0.02, 2.0));
-    }
-    for (int i = 0; i < 6; i++) {
-        float fi = float(i);
-        float dir = (i < 3) ? 1.0 : -1.0;
-        float vx = 0.30 + dir * (0.10 + 0.05 * hash11(fi));   // 電車から見た相対速度
-        float cx = mod(fi * 0.53 - t * vx, 3.2) - 1.6;
-        float cy = roadY + (dir > 0.0 ? 0.004 : -0.006);
-        vec2 d = vec2(q.x - cx, q.y - cy);
-        vec3 lc = dir > 0.0 ? vec3(1.0, 0.08, 0.05) : vec3(1.0, 0.92, 0.78);
-        col += lc * 0.7 * exp(-d.x * d.x / (0.035 * 0.035) - d.y * d.y / pow(uCell * 0.6, 2.0));
-    }
-    if (q.y < roadY - 0.02) col = mix(col, vec3(0.010, 0.008, 0.012), 0.8);
-
-    // すぐ横を飛んでいく柵と架線柱（ぶれて半透明の影）
-    float fence = pulseF(q.x + t * 1.3, uCell * 1.2 + 0.02, 0.06, 0.012);
-    if (q.y < roadY - 0.03) col *= 1.0 - 0.35 * fence;
-    float pole = pulseF(q.x + t * 2.4, 0.09, 1.9, 0.035);
-    col *= 1.0 - 0.85 * pole;
-
-    // 窓ガラスに映る車内の蛍光灯
-    col += vec3(0.75, 0.85, 0.80) * 0.045 * exp(-pow((q.y - 0.36) / 0.010, 2.0)) * smoothstep(0.6, 0.0, abs(q.x) / uAspect);
-    col += vec3(0.75, 0.85, 0.80) * 0.010;
-
-    // 窓枠
-    vec2 hb = vec2(uAspect * 0.5 - 0.07, 0.5 - 0.075);
-    float dw = rrect(p, hb, 0.06);
-    float inside = smoothstep(px * 1.5, -px * 1.5, dw);
-    vec3 wall = vec3(0.042, 0.040, 0.046) * (0.75 + 0.5 * (p.y + 0.5));
-    wall += vec3(0.30, 0.30, 0.28) * 0.40 * exp(-pow((dw - 0.012) / 0.004, 2.0));
-    return mix(wall, col, inside);
-}
-
 // ------------------------------------------------------------------
 // 雨の窓越しの夜景（ボケた街の灯り＋ガラスを流れる雨粒）
 // ------------------------------------------------------------------
+/// ぼけた光の玉（大きいほど薄い）
+vec3 bokeh(vec2 p, vec2 L, float R, vec3 c, float I) {
+    float d = length(p - L);
+    if (d > R * 1.15) return vec3(0.0);
+    float disc = smoothstep(R, R * 0.88, d);
+    float rim = 0.35 * exp(-pow((d - R * 0.9) / (R * 0.07), 2.0));
+    return c * I * (disc + rim * disc) * min(1.0, pow(0.030 / R, 2.0)) * 0.55 * (0.35 + 0.65 * smoothstep(0.004, 0.02, R));
+}
+
+/// 路面に映る縦に伸びた照り返し
+vec3 wetRefl(vec2 p, vec2 L, float R, vec3 c, float I) {
+    vec2 d = (p - L) / vec2(R * 0.7, R * 5.0);
+    return c * I * exp(-dot(d, d));
+}
+
+/// 雨の夜の通りを2階の窓から見下ろす。ガラスにピントが合っているので、灯りは全部ぼける
 vec3 bokehCity(vec2 p, float t) {
-    vec3 col = mix(vec3(0.075, 0.040, 0.075), vec3(0.008, 0.010, 0.026), smoothstep(-0.45, 0.35, p.y));
-    for (int layer = 0; layer < 2; layer++) {
-        float sc = layer == 0 ? 7.5 : 4.2;
-        vec2 g = p * sc + vec2(t * 0.006 * float(layer + 1), float(layer) * 3.7);
-        vec2 id0 = floor(g);
-        for (int j = -1; j <= 1; j++) {
-            for (int i = -1; i <= 1; i++) {
-                vec2 id = id0 + vec2(i, j);
-                float h = hash21(id + float(layer) * 19.0);
-                vec2 cp = id + 0.5 + (hash22(id) - 0.5) * 0.8;
-                float py = (cp.y - float(layer) * 3.7) / sc;
-                float dens = smoothstep(0.30, -0.25, py);
-                if (h > 1.0 - 0.75 * dens) {
-                    float r = 0.28 + 0.22 * hash11(h * 7.0);
-                    float d = length(g - cp);
-                    float disc = smoothstep(r, r * 0.86, d);
-                    float rim = exp(-pow((d - r * 0.9) / (r * 0.08), 2.0)) * 0.35;
-                    float k = hash11(h * 31.0);
-                    vec3 c = k < 0.45 ? vec3(1.0, 0.68, 0.36) : k < 0.62 ? vec3(1.0, 0.86, 0.70) : k < 0.74 ? vec3(1.0, 0.25, 0.22)
-                           : k < 0.84 ? vec3(0.35, 1.0, 0.65) : k < 0.94 ? vec3(0.45, 0.65, 1.0) : vec3(1.0, 0.40, 0.75);
-                    float breathe = 0.8 + 0.2 * sin(t * (0.3 + 0.5 * k) + h * 30.0);
-                    float I = (layer == 0 ? 0.22 : 0.14) * (0.5 + h) * breathe;
-                    col += c * (disc + rim * disc) * I;
-                }
+    Cam cam = makeCam(vec3(0.0, 7.0, 0.0), -0.12, 0.17);
+    vec3 col = vec3(0.006, 0.008, 0.020);
+    vec2 hz; float hzz;
+    camProj(cam, vec3(-30.0, 6.0, 300.0), hz, hzz);
+    float hy = hz.y;
+    // 通りの奥の街明かりと、濡れた路面のぼんやりした照り返し
+    col += vec3(0.13, 0.07, 0.07) * exp(-length(vec2((p.x - hz.x) * 0.5, p.y - hy)) / 0.12);
+    col += vec3(0.06, 0.04, 0.03) * smoothstep(hy, hy - 0.4, p.y);
+    float Rb = 0.034;                               // ぼけの大きさ（遠くではほぼ一定）
+    vec2 L, Lr; float z, zr;
+    // 街灯（両側、15m おき）
+    for (int k = 0; k < 10; k++) {
+        for (int sd = -1; sd <= 1; sd += 2) {
+            vec3 P = vec3(float(sd) * 10.0 - float(k) * 0.9, 7.5, 10.0 + float(k) * 15.0);
+            if (!camProj(cam, P, L, z)) continue;
+            float R = Rb * clamp(16.0 / z, 0.3, 1.4) + uCell;
+            float I = 1.4 / (1.0 + z / 60.0);
+            vec3 c = k % 3 == 1 ? vec3(0.85, 0.92, 1.0) : vec3(1.0, 0.66, 0.34);
+            col += bokeh(p, L, R, c, I);
+            if (camProj(cam, vec3(P.x, -P.y * 0.6, P.z), Lr, zr)) col += wetRefl(p, Lr, R, c, I * 0.16);
+        }
+    }
+    // 店の明かり（1階、色とりどり）と上の階の窓
+    for (int k = 0; k < 9; k++) {
+        float hk = hash11(float(k) * 3.1);
+        for (int sd = -1; sd <= 1; sd += 2) {
+            float hs = hash11(float(k) * 7.7 + float(sd) * 1.3);
+            vec3 P = vec3(float(sd) * 13.0 - float(k) * 1.2, 2.5 + 1.5 * hs, 8.0 + float(k) * 15.0 + 6.0 * hs);
+            if (!camProj(cam, P, L, z)) continue;
+            float R = Rb * 1.1 * clamp(16.0 / z, 0.3, 1.4) + uCell;
+            float h = hash11(hs * 13.0 + hk);
+            vec3 c = h < 0.35 ? vec3(1.0, 0.80, 0.55) : h < 0.5 ? vec3(1.0, 0.30, 0.35) : h < 0.65 ? vec3(0.4, 0.85, 1.0)
+                   : h < 0.78 ? vec3(0.45, 1.0, 0.6) : h < 0.9 ? vec3(1.0, 0.45, 0.85) : vec3(1.0, 0.95, 0.85);
+            float I = (0.6 + 0.6 * hs) / (1.0 + z / 70.0);
+            col += bokeh(p, L, R, c, I);
+            if (camProj(cam, vec3(P.x, -P.y, P.z), Lr, zr)) col += wetRefl(p, Lr, R, c, I * 0.14);
+            if (hs > 0.4 && camProj(cam, vec3(P.x, 9.0 + 6.0 * hk, P.z + 3.0), L, z))
+                col += bokeh(p, L, R * 0.9, vec3(1.0, 0.78, 0.5), 0.35 / (1.0 + z / 70.0));
+        }
+    }
+    // 車：手前へ来る前照灯（白）と、遠ざかる尾灯（赤）
+    for (int k = 0; k < 5; k++) {
+        float hk = hash11(float(k) * 5.3 + 2.0);
+        float zin = 170.0 - mod(t * 9.0 + float(k) * 34.0 + hk * 20.0, 170.0);
+        float zout = mod(t * 8.0 + float(k) * 34.0 + hk * 25.0, 170.0);
+        for (int w = -1; w <= 1; w += 2) {
+            float xi = -2.0 + float(w) * 0.75 - (zin + 6.0) * 0.06;
+            if (camProj(cam, vec3(xi, 0.7, zin + 6.0), L, z)) {
+                float R = Rb * clamp(16.0 / z, 0.3, 1.4) + uCell;
+                float I = 2.0 / (1.0 + z / 45.0);
+                col += bokeh(p, L, R, vec3(1.0, 0.94, 0.85), I);
+                camProj(cam, vec3(xi, -0.7, zin + 6.0), Lr, zr);
+                col += wetRefl(p, Lr, R, vec3(1.0, 0.94, 0.85), I * 0.20);
+            }
+            float xo = 2.0 + float(w) * 0.75 - (zout + 6.0) * 0.06;
+            if (camProj(cam, vec3(xo, 0.9, zout + 6.0), L, z)) {
+                float R = Rb * clamp(16.0 / z, 0.3, 1.4) + uCell;
+                float I = 1.3 / (1.0 + z / 45.0);
+                col += bokeh(p, L, R, vec3(1.0, 0.10, 0.06), I);
+                camProj(cam, vec3(xo, -0.9, zout + 6.0), Lr, zr);
+                col += wetRefl(p, Lr, R, vec3(1.0, 0.10, 0.06), I * 0.20);
             }
         }
     }
-    // 信号（青→黄→赤をゆっくり繰り返す）
+    // 交差点の信号（青→黄→赤をゆっくり）
     float ph = mod(t, 40.0);
-    vec3 sig = ph < 26.0 ? vec3(0.3, 1.0, 0.7) : (ph < 30.0 ? vec3(1.0, 0.75, 0.2) : vec3(1.0, 0.15, 0.12));
-    col += sig * 0.55 * smoothstep(0.075, 0.062, length(p - vec2(0.22 * uAspect, -0.12)));
+    vec3 sig = ph < 26.0 ? vec3(0.25, 1.0, 0.75) : (ph < 30.0 ? vec3(1.0, 0.72, 0.15) : vec3(1.0, 0.12, 0.10));
+    for (int sd = -1; sd <= 1; sd += 2) {
+        vec3 P = vec3(float(sd) * 6.5 - 3.5, 5.2, 45.0);
+        if (camProj(cam, P, L, z)) {
+            float R = Rb * clamp(16.0 / z, 0.3, 1.4) + uCell;
+            col += bokeh(p, L, R, sig, 1.6);
+            camProj(cam, vec3(P.x, -P.y * 0.6, P.z), Lr, zr);
+            col += wetRefl(p, Lr, R, sig, 0.25);
+        }
+    }
     return col;
 }
 
@@ -640,319 +529,811 @@ vec3 rainWindow(vec2 p, float t) {
     return col;
 }
 
-// ------------------------------------------------------------------
-// 夜のガソリンスタンド（蛍光灯の屋根の下だけ明るい。前の道を時々車が通る）
-// ------------------------------------------------------------------
-float boxF(vec2 q, vec2 c, vec2 hb, float fw) {
-    vec2 d = abs(q - c) - hb;
-    return smoothstep(fw, -fw, max(d.x, d.y));
+// ================================================================
+// トンネル（作り直し）。断面は面取りした箱、天井の両肩にナトリウム灯
+// ================================================================
+float sdTube(vec2 q) {
+    vec2 c = vec2(0.0, 2.05);
+    vec2 b = vec2(5.6, 3.35);
+    float r = q.y > c.y ? 3.3 : 0.25;
+    vec2 d = abs(q - c) - (b - r);
+    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+}
+
+vec3 tunnel(vec2 p, float t) {
+    const float V = 21.0, SP = 8.0;
+    const float CAMX = -1.75;          // 左の車線を走る
+    float s = t * V;
+    float ms = mod(s, SP);
+    float hy = 0.0010 * sin(t * 1.7) + 0.0006 * sin(t * 4.3);
+    vec2 dir2 = vec2(p.x / HF, (p.y - hy) / HF);
+    float L2 = max(length(dir2), 1e-5);
+    vec2 dn = dir2 / L2;
+    vec2 o2 = vec2(CAMX, 0.0);
+    float tt = 0.0;
+    for (int i = 0; i < 32; i++) {
+        float d = -sdTube(o2 + dn * tt);
+        tt += d;
+        if (d < 0.002) break;
+    }
+    float z = min(tt / L2, 3000.0);
+    vec2 q = o2 + dn * tt;
+    vec3 P = vec3(q, z);
+    bool fl = q.y < -1.27;
+    vec3 N = vec3(0.0, 1.0, 0.0);
+    if (!fl) {
+        vec2 e = vec2(0.01, 0.0);
+        vec2 g = vec2(sdTube(q + e.xy) - sdTube(q - e.xy), sdTube(q + e.yx) - sdTube(q - e.yx));
+        N = vec3(-normalize(g), 0.0);
+    }
+    float fw = z / HF / uRes.y * 1.5;
+    float dz = z * z / (1.3 * HF) / uRes.y * 1.5;
+    float wz = z + s;
+    float fpx = 1.5 / uRes.y;
+
+    // 材質
+    vec3 alb;
+    float spec = 0.0;
+    if (fl) {
+        alb = vec3(0.055, 0.052, 0.05) * (0.8 + 0.4 * vnoise(vec2(q.x * 2.0, wz * 0.6)));
+        float lines = boxLine(q.x, 0.075, fw) * pulseF(wz, dz, 12.0, 6.0)
+                    + boxLine(q.x - 3.55, 0.08, fw) + boxLine(q.x + 3.55, 0.08, fw);
+        alb = mix(alb, vec3(0.80, 0.76, 0.66), clamp(lines, 0.0, 1.0));
+        spec = 1.0;
+    } else if (q.y < -0.85) {
+        alb = vec3(0.07, 0.07, 0.07);                         // 縁石
+    } else if (q.y < 1.25) {
+        float seam = boxLine(fract(wz / 4.0 + 0.5) - 0.5, 0.012, fw / 4.0) * 0.6;
+        float hs = boxLine(q.y - 0.20, 0.02, fw);
+        alb = vec3(0.62, 0.62, 0.58) * (1.0 - 0.8 * clamp(seam + hs, 0.0, 1.0));   // 白い化粧板
+    } else {
+        float a = atan(q.y - 2.05, q.x);
+        alb = vec3(0.07, 0.066, 0.062) * (0.6 + 0.6 * fbm(vec2(a * 5.0, wz * 0.12)));  // 煤けたコンクリート
+    }
+
+    // 照明：天井の両肩に灯具が続く線光源として当てる（近いものほど粒が分かる）
+    vec3 sod = vec3(1.0, 0.50, 0.16);
+    vec3 col = alb * vec3(0.004, 0.003, 0.002);
+    for (int side = 0; side < 2; side++) {
+        float sd = side == 0 ? -1.0 : 1.0;
+        vec2 dv = vec2(sd * 4.25, 4.1) - q;
+        float r2 = dot(dv, dv);
+        float ndl = 0.3 + 0.7 * max(dot(N.xy, dv * inversesqrt(r2)), 0.0);
+        float ph = fract((z + ms) / SP);
+        float bead = 0.8 + 0.45 * exp(-pow(min(ph, 1.0 - ph) * SP / (0.6 + 0.35 * sqrt(r2)), 2.0));
+        col += sod * alb * 2.6 * ndl * bead / (sqrt(r2) + 0.4);
+    }
+    // 自分の前照灯
+    if (fl) col += vec3(1.0, 0.92, 0.80) * alb * 1.1 * exp(-pow((q.x - CAMX) / (0.9 + 0.07 * z), 2.0)) * smoothstep(3.0, 9.0, z) * exp(-z / 45.0);
+    // 排気でかすむ空気
+    float fogk = 1.0 - exp(-z / 170.0);
+    col = mix(col, sod * 0.040, fogk);
+    col += sod * 0.22 * exp(-length((p - vec2(0.0, hy + 0.004)) * vec2(0.8, 1.6)) / 0.035);   // 奥で灯りの列が集まる
+
+    // 灯りの列のまわりの、排気でにじむ空気
+    for (int side = 0; side < 2; side++) {
+        vec2 Lc = vec2((side == 0 ? -1.0 : 1.0) * 4.25, 4.1) - o2;
+        float tc = dot(Lc, dn);
+        float h = abs(Lc.x * dn.y - Lc.y * dn.x);
+        float zc = tc / L2;
+        col += sod * 0.09 / (h + 0.5) * exp(-zc / 220.0) * step(0.0, tc) * step(tc, tt);
+    }
+    // 前を走る車（影と尾灯）
+    vec3 red = vec3(1.0, 0.06, 0.04);
+    for (int i = 0; i < 3; i++) {
+        float lane = i == 1 ? 1.75 : -1.75;
+        float zc = i == 0 ? 30.0 + 8.0 * sin(t * 0.06) : (i == 1 ? 70.0 + 30.0 * sin(t * 0.035 + 1.0) : 260.0 + 60.0 * sin(t * 0.02 + 2.0));
+        float xc = (lane - CAMX) * HF / zc;
+        float w = 0.9 * HF / zc, top = hy + 0.15 * HF / zc, bot = hy - 1.3 * HF / zc;
+        float body = smoothstep(w + fpx, w - fpx, abs(p.x - xc)) * step(bot, p.y) * smoothstep(top + 0.002, top, p.y);
+        col = mix(col, mix(vec3(0.012, 0.009, 0.007), sod * 0.05, 1.0 - exp(-zc / 170.0)), body);
+        col += sod * 0.05 * body * exp(-pow((p.y - top) / (0.1 * HF / zc + 0.002), 2.0));   // 屋根に灯りが映る
+        float I = 2.2 / (1.0 + zc / 90.0);
+        for (int sg = -1; sg <= 1; sg += 2) {
+            vec2 L = vec2(xc + 0.7 * float(sg) * HF / zc, hy - 0.45 * HF / zc);
+            col += glowSprite(p, L, 0.13 * HF / zc, red, I);
+            float gy = hy - 1.3 * HF / zc, my = hy - 2.15 * HF / zc;
+            float ry = (p.y - my) / max((gy - my) * 2.0, uCell);
+            col += red * I * 0.20 * exp(-pow((p.x - L.x) / max(0.12 * HF / zc, uCell * 0.5), 2.0) - ry * ry) * float(fl);
+        }
+    }
+
+    // 天井の灯具（細長い）と、濡れた路面に落ちる縦の筋
+    for (int side = 0; side < 2; side++) {
+        float sd = side == 0 ? -1.0 : 1.0;
+        for (int n = 0; n < 48; n++) {
+            float zn = float(n) * SP + SP - ms;
+            float lx = sd * 4.25 - CAMX;
+            vec2 L = vec2(lx * HF / zn, hy + 4.1 * HF / zn);
+            float I = 2.4 * exp(-zn / 450.0);
+            vec2 d = p - L;
+            float len = max(0.6 * HF / zn - 0.6 * HF / (zn + 1.2), 0.0) + uCell * 0.4;
+            float core = exp(-pow(d.x / max(0.22 * HF / zn, uCell * 0.45), 2.0) - pow(d.y / max(len, uCell * 0.45), 2.0));
+            col += sod * I * (core + 0.05 * blob(d, 0.5 * HF / zn + uCell * 1.4));
+            float gy = hy - 1.3 * HF / zn, my = hy - 6.7 * HF / zn;
+            float ry = (p.y - my) / max((gy - my) * 0.55, uCell);
+            col += sod * I * 0.07 * exp(-pow((p.x - L.x * 0.97) / max(0.3 * HF / zn, uCell * 0.5), 2.0) - ry * ry) * float(fl);
+        }
+    }
+    // 非常口の緑の灯りと、壁の下の反射板
+    for (int n = 0; n < 10; n++) {
+        float zn = float(n) * 60.0 + 60.0 - mod(s, 60.0);
+        col += glowSprite(p, vec2((-5.55 - CAMX) * HF / zn, hy + 0.5 * HF / zn), 0.12 * HF / zn, vec3(0.2, 1.0, 0.5), 0.5 * exp(-zn / 200.0));
+    }
+    for (int n = 0; n < 24; n++) {
+        float zn = float(n) * 12.0 + 12.0 - mod(s, 12.0);
+        float I = 0.6 * exp(-zn / 60.0);
+        col += glowSprite(p, vec2((-5.5 - CAMX) * HF / zn, hy - 0.75 * HF / zn), 0.05 * HF / zn, vec3(0.9, 0.95, 1.0), I);
+        col += glowSprite(p, vec2((5.5 - CAMX) * HF / zn, hy - 0.75 * HF / zn), 0.05 * HF / zn, vec3(1.0, 0.55, 0.15), I);
+    }
+    // 天井のジェットファン（150m ごと、2基並び）
+    for (int n = 0; n < 5; n++) {
+        float zn = float(n) * 150.0 + 40.0 - mod(s, 150.0);
+        if (zn < 3.0) continue;
+        for (int k = -1; k <= 1; k += 2) {
+            vec2 C = vec2((float(k) * 1.3 - CAMX) * HF / zn, hy + 4.7 * HF / zn);
+            float r = 0.62 * HF / zn;
+            float m = smoothstep(r + fpx, r - fpx, length((p - C) * vec2(1.0, 1.05)));
+            vec3 fc = mix(sod * 0.07 * (0.6 + 0.6 * smoothstep(0.0, -r, p.y - C.y)), sod * 0.050, 1.0 - exp(-zn / 170.0));
+            col = mix(col, fc, m);
+        }
+    }
+    return col;
+}
+
+// ================================================================
+// 夜の電車（作り直し）。高架を走る車窓から横を見る。奥行きごとに本当の視差で流れる
+// ================================================================
+vec3 cityHaze(float y) { return vec3(0.17, 0.085, 0.075); }
+
+/// 奥行き D に並ぶビルの列。hit に覆い（0..1）、戻り値に色
+vec3 buildingRow(vec2 q, float s, float D, float H, float y0, float seed, float hmin, float hmax, float cwb, out float hit) {
+    float fpx = 1.5 / uRes.y;
+    float wx = s + q.x * D / HF;                 // 世界の x
+    float Y = H + (q.y - y0) * D / HF;           // 世界の高さ
+    float cw = cwb * (0.8 + 0.6 * seed);
+    float id = floor(wx / cw);
+    float fx = wx - id * cw;
+    float r = hash11(id * 7.31 + seed * 91.0);
+    float bw = cw * (0.55 + 0.40 * hash11(id * 3.7 + seed * 13.0));
+    float h = hmin + pow(r, 2.0) * (hmax - hmin);
+    float pxw = D / HF * fpx;                    // 1px が世界で何 m か
+    hit = smoothstep(-pxw, pxw, fx) * smoothstep(bw + pxw, bw - pxw, fx) * smoothstep(h + pxw, h - pxw, Y) * step(-2.0, Y);
+    if (hit <= 0.0) return vec3(0.0);
+    // 壁：街明かりで下ほど少し明るい
+    vec3 c = vec3(0.020, 0.016, 0.022) * (1.0 + 0.8 * exp(-Y / 12.0));
+    // 窓：階 3.3m・柱間 2.6m
+    vec2 g = vec2((fx - 1.0) / 2.6, Y / 3.3);
+    vec2 gi = floor(g), gf = fract(g) - 0.5;
+    float inside = step(0.0, fx - 1.0) * step(fx, bw - 1.0) * step(1.0, Y) * step(Y, h - 1.5);
+    float wv = hash21(gi + id * 17.0 + seed * 5.0);
+    float lit = step(0.66 - 0.2 * hash11(id + seed), wv) * inside;
+    float ww = 0.34, wh = 0.30;
+    float aa = max(pxw / 2.6, 0.02);
+    float win = smoothstep(ww + aa, ww - aa, abs(gf.x)) * smoothstep(wh + aa, wh - aa, abs(gf.y));
+    win = mix(win, 1.0, smoothstep(0.25, 0.6, aa));   // 遠いと窓が溶けて面になる
+    vec3 wc = mix(vec3(1.0, 0.72, 0.42), vec3(0.85, 0.92, 1.0), step(0.72, hash21(gi * 1.3 + id)));
+    wc *= 0.55 + 0.6 * hash21(gi + 3.1);
+    c += wc * win * lit * 0.6;
+    // 屋上の赤い航空灯（高いビルだけ、ゆっくり明滅）
+    if (h > 40.0) {
+        vec2 L = vec2((id * cw + bw * 0.5 - s) * HF / D, y0 + (h + 0.6 - H) * HF / D);
+        float blink = 0.5 + 0.5 * sin(uTime * 2.1 + id);
+        c += vec3(1.0, 0.1, 0.05) * 1.4 * blink * blob(q - L, uCell * 0.35);
+    }
+    return c;
+}
+
+vec3 train(vec2 p, float t) {
+    const float V = 19.0, H = 7.0;
+    float s = t * V;
+    float joint = fract(t / 0.95);
+    float bob = 0.0014 * exp(-joint * 9.0) * sin(joint * 40.0) + 0.0007 * sin(t * 1.3);
+    vec2 q = vec2(p.x, p.y + bob);
+    float y0 = -0.08;                                  // 地平線
+    float fpx = 1.5 / uRes.y;
+    float e = q.y - y0;
+    const float BANK = 75.0;                           // 川の手前の岸までの距離
+
+    // 空：上は紺、地平線に向けて街明かりで橙に
+    vec3 col = vec3(0.007, 0.008, 0.024) + cityHaze(0.0) * (1.3 * exp(-max(e, 0.0) / 0.10) + 0.25 * exp(-max(e, 0.0) / 0.35));
+    {
+        vec2 cq = vec2(q.x * 1.2 + s * 0.0004, e * 3.0);
+        float cl = fbm(cq * vec2(2.2, 5.0) + vec2(0.0, 1.7));
+        col += vec3(0.12, 0.06, 0.05) * smoothstep(0.45, 0.8, cl) * exp(-max(e, 0.0) / 0.14);
+    }
+
+    // 対岸の街（2列）。川に映る
+    float Ds[2] = float[2](950.0, 520.0);
+    float Hn[2] = float[2](25.0, 12.0);
+    float Hx[2] = float[2](230.0, 125.0);
+    float Cw[2] = float[2](42.0, 30.0);
+    vec3 refl = vec3(0.0);
+    float wob = 0.004 * sin(q.y * 900.0 / (0.02 + abs(e)) + t * 2.0) * smoothstep(0.0, -0.02, e);
+    for (int i = 0; i < 2; i++) {
+        float D = Ds[i], hit;
+        vec3 bc = buildingRow(q, s, D, H, y0, float(i) * 0.31 + 0.2, Hn[i], Hx[i], Cw[i], hit);
+        float fog = 1.0 - exp(-D / 900.0);
+        bc = bc * (1.0 - 0.55 * fog) + cityHaze(0.0) * 0.30 * fog;
+        col = mix(col, bc, hit * step(0.0, e));
+        // 水面の映り込み：岸の高さで折り返して、縦に伸ばして揺らす
+        float my = 2.0 * (y0 - H * HF / D) - q.y;
+        vec2 rq = vec2(q.x + wob, mix(q.y, my, 1.0) + (my - y0) * 0.0);
+        float rh;
+        vec3 rc = buildingRow(vec2(rq.x, my), s, D, H, y0, float(i) * 0.31 + 0.2, Hn[i], Hx[i], Cw[i], rh);
+        rc = rc * (1.0 - 0.55 * fog) + cityHaze(0.0) * 0.30 * fog;
+        refl = mix(refl, rc, rh);
+    }
+    // 川（地平線から岸まで）
+    float Dg = (q.y < y0) ? H * HF / max(y0 - q.y, 1e-4) : 1e5;
+    if (q.y < y0 && Dg > BANK) {
+        float fres = 0.35 + 0.5 * exp(-(y0 - q.y) / 0.05);
+        vec3 water = mix(vec3(0.004, 0.005, 0.010), cityHaze(0.0) * 1.2, exp(-(y0 - q.y) / 0.04)) * 0.5;
+        float rip = smoothstep(0.25, 0.75, vnoise(vec2(q.x * 260.0 + s * 0.02, q.y * 22.0 + t * 0.3)));
+        col = water + refl * fres * (0.25 + 0.9 * rip) * 0.7;
+        col *= smoothstep(0.0, 0.012, q.y - (y0 - H * HF / BANK));
+    }
+    // 手前の岸（ガードレールの灯りが点々と）と道
+    if (q.y < y0 && Dg <= BANK) {
+        float gx = s + q.x * Dg / HF;
+        vec3 gc = vec3(0.011, 0.010, 0.011);
+        float road = step(26.0, Dg) * step(Dg, 34.0);
+        gc = mix(gc, vec3(0.016, 0.015, 0.017), road);
+        float lane = boxLine(Dg - 30.0, 0.08, Dg * Dg / HF * fpx / H);
+        gc += vec3(0.5, 0.48, 0.42) * 0.25 * lane * pulseF(gx, Dg / HF * fpx, 9.0, 4.5);
+        float lp = mod(gx, 32.0) - 16.0;
+        gc += vec3(1.0, 0.62, 0.30) * 0.22 * exp(-(lp * lp) / 60.0 - pow((Dg - 25.0) / 4.0, 2.0));
+        gc *= mix(0.25, 1.0, smoothstep(10.0, 18.0, Dg));
+        col = gc;
+    }
+    // 岸の柵の小さな灯り
+    for (int k = -6; k <= 6; k++) {
+        float D = BANK;
+        float id = floor(s / 12.0) + float(k);
+        vec2 L = vec2((id * 12.0 - s) * HF / D, y0 + (1.0 - H) * HF / D);
+        col += glowSprite(q, L, uCell * 0.3, vec3(1.0, 0.75, 0.45), 0.5);
+    }
+
+    // 街灯（D=25）と、道を走る車（D=28, 32、それぞれの速さ）
+    for (int k = -2; k <= 3; k++) {
+        float D = 25.0;
+        float id = floor(s / 32.0) + float(k);
+        float x = (id * 32.0 + 16.0 - s) * HF / D;
+        vec2 L = vec2(x, y0 + (8.0 - H) * HF / D);
+        col += glowSprite(q, L, 0.18 * HF / D, vec3(1.0, 0.62, 0.30), 1.6);
+        float pole = boxLine(q.x - x - 0.4 * HF / D, 0.08 * HF / D, fpx) * step(q.y, L.y) * step(y0 - H * HF / D, q.y);
+        col = mix(col, vec3(0.006), pole * 0.9);
+    }
+    for (int lane = 0; lane < 2; lane++) {
+        float D = lane == 0 ? 28.5 : 31.5;
+        float vr = lane == 0 ? 11.0 : -14.0;           // 道の車の速さ（電車と同じ向きが正）
+        for (int k = 0; k < 6; k++) {
+            float per = 70.0;
+            float cx0 = float(k) * per + hash11(float(k) + float(lane) * 9.0) * 40.0;
+            float cx = mod(cx0 + vr * t - s + per * 3.0, per * 6.0) - per * 3.0;
+            float x = cx * HF / D;
+            float gy = y0 - H * HF / D;
+            float w = 2.2 * HF / D;
+            float body = smoothstep(w + fpx, w - fpx, abs(q.x - x)) * step(gy, q.y) * step(q.y, gy + 1.4 * HF / D);
+            col = mix(col, vec3(0.012, 0.012, 0.014), body * 0.9);
+            float dirS = sign(vr);
+            vec2 Lh = vec2(x + dirS * w, gy + 0.65 * HF / D);
+            vec2 Lt = vec2(x - dirS * w, gy + 0.75 * HF / D);
+            col += glowSprite(q, Lh, 0.20 * HF / D, vec3(1.0, 0.93, 0.80), 1.2);
+            col += glowSprite(q, Lt, 0.14 * HF / D, vec3(1.0, 0.07, 0.04), 1.1);
+            // 前照灯が道を照らす
+            col += vec3(1.0, 0.93, 0.8) * 0.10 * exp(-pow((q.x - (x + dirS * w * 3.0)) / (w * 2.0), 2.0) - pow((q.y - gy) / (0.25 * HF / D), 2.0));
+        }
+    }
+
+    // 架線柱（D=3.2、50m ごと）。速くてぶれる
+    {
+        float D = 3.2;
+        float wx = s + q.x * D / HF;
+        float lp = mod(wx, 50.0) - 25.0;
+        float blur = V / 60.0;                        // 1フレームで動く距離
+        float m = smoothstep(0.18 + blur, 0.18 - 0.02, abs(lp));
+        col = mix(col, vec3(0.010, 0.009, 0.011), m * 0.92);
+    }
+    // 架線（ほぼ止まって見える、ゆるいたわみ）
+    {
+        float x = fract((s + q.x * 3.2 / HF) / 50.0) - 0.5;
+        float sag = 0.012 * (0.25 - x * x) * 4.0;
+        float wy1 = 0.43 - sag, wy2 = 0.40 - sag * 0.8;
+        float wires = boxLine(q.y - wy1, 0.0010, fpx) + boxLine(q.y - wy2, 0.0008, fpx);
+        col = mix(col, vec3(0.03, 0.025, 0.03), clamp(wires, 0.0, 1.0) * 0.8);
+    }
+
+    // ガラスの映り込み：車内の蛍光灯の列と、反対側の窓
+    {
+        float refl = exp(-pow((q.y - 0.36) / 0.018, 2.0)) * (0.6 + 0.4 * step(0.5, fract(q.x * 1.6)));
+        col += vec3(0.75, 0.88, 1.0) * 0.035 * refl;
+        col += vec3(0.6, 0.75, 0.9) * 0.012 * smoothstep(-0.25, -0.40, q.y);
+    }
+    // 窓枠（角の丸い窓、外は車内の壁）
+    {
+        vec2 c = vec2(0.0, 0.02);
+        vec2 hb = vec2(uAspect * 0.5 - 0.05, 0.43);
+        float d = rrect(q - c, hb, 0.05);
+        float inner = smoothstep(fpx, -fpx, d);
+        vec3 wall = vec3(0.016, 0.015, 0.014) * (1.0 + 0.6 * smoothstep(0.5, -0.5, q.y));
+        wall += vec3(0.75, 0.88, 1.0) * 0.03 * exp(-max(d, 0.0) / 0.02);   // 枠の縁に車内灯が当たる
+        col = mix(wall, col, inner);
+    }
+    return col;
+}
+
+// ================================================================
+// 夜のガソリンスタンド（作り直し）。道の向こうから見る。屋根の裏が面光源
+// ================================================================
+const vec3 GS_CAN_C = vec3(0.0, 5.4, 0.0);
+const vec3 GS_CAN_H = vec3(11.0, 0.45, 6.0);
+
+/// 屋根の裏の光（6点で近似）と売店の窓の光
+vec3 gsLight(vec3 P, vec3 N) {
+    vec3 E = vec3(0.0);
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 2; j++) {
+        vec3 S = vec3(-7.0 + 7.0 * float(i), 4.9, -3.0 + 6.0 * float(j));
+        vec3 v = S - P;
+        float d2 = dot(v, v);
+        vec3 l = v * inversesqrt(d2);
+        E += vec3(0.92, 0.97, 1.0) * max(dot(N, l), 0.0) * max(l.y, 0.0) / (d2 + 2.0);
+    }
+    E *= 40.0;
+    E += vec3(0.9, 0.95, 1.0) * 0.20 * (1.0 - 0.6 * max(N.y, 0.0)) * smoothstep(14.0, 10.0, abs(P.x)) * smoothstep(9.0, 6.0, abs(P.z));   // 床からの照り返し
+    vec3 v = vec3(4.0, 1.4, 9.6) - P;
+    float d2 = dot(v, v);
+    E += vec3(1.0, 0.78, 0.50) * 8.0 * max(dot(N, v * inversesqrt(d2)), 0.0) * max(-v.z * inversesqrt(d2), 0.0) / (d2 + 1.0);
+    return E;
+}
+
+/// 箱の集まりとの交差。id: 1 屋根, 2 柱, 3 給油機, 4 売店, 5 看板, 6 看板の柱
+float gsTrace(vec3 ro, vec3 rd, out vec3 n, out int id, out vec3 hc) {
+    float tb = 1e9; id = 0;
+    vec3 nn, c;
+    float tt;
+    tt = iBox(ro, rd, GS_CAN_C, GS_CAN_H, nn); if (tt > 0.0 && tt < tb) { tb = tt; n = nn; id = 1; hc = GS_CAN_C; }
+    for (int k = -1; k <= 1; k += 2) {
+        c = vec3(6.0 * float(k), 2.5, 0.0);
+        tt = iBox(ro, rd, c, vec3(0.28, 2.5, 0.28), nn); if (tt > 0.0 && tt < tb) { tb = tt; n = nn; id = 2; hc = c; }
+        for (int m = -1; m <= 1; m += 2) {
+            c = vec3(6.0 * float(k), 0.85, 1.7 * float(m));
+            tt = iBox(ro, rd, c, vec3(0.45, 0.85, 0.55), nn); if (tt > 0.0 && tt < tb) { tb = tt; n = nn; id = 3; hc = c; }
+        }
+    }
+    c = vec3(4.0, 1.9, 13.0);
+    tt = iBox(ro, rd, c, vec3(7.5, 1.9, 3.2), nn); if (tt > 0.0 && tt < tb) { tb = tt; n = nn; id = 4; hc = c; }
+    c = vec3(-12.5, 6.0, -2.0);
+    tt = iBox(ro, rd, c, vec3(1.1, 1.9, 0.22), nn); if (tt > 0.0 && tt < tb) { tb = tt; n = nn; id = 5; hc = c; }
+    c = vec3(-12.5, 2.0, -2.0);
+    tt = iBox(ro, rd, c, vec3(0.18, 2.2, 0.18), nn); if (tt > 0.0 && tt < tb) { tb = tt; n = nn; id = 6; hc = c; }
+    return tb;
+}
+
+/// 屋根の裏と側面の光り方
+vec3 gsCanopyEmit(vec3 P, vec3 n) {
+    if (n.y < -0.5) {
+        vec2 g = vec2(P.x / 2.2, P.z / 2.0);
+        vec2 f = abs(fract(g) - 0.5);
+        float panel = smoothstep(0.42, 0.36, max(f.x, f.y));
+        return vec3(0.92, 0.97, 1.0) * (0.30 + 0.40 * panel);
+    }
+    if (abs(n.y) < 0.5) {
+        float band = smoothstep(0.08, 0.04, abs(P.y - 5.25));        // 縁の色帯
+        return vec3(0.06, 0.07, 0.075) + vec3(0.15, 0.85, 0.75) * 0.65 * band + vec3(0.9, 0.95, 1.0) * 0.30 * smoothstep(0.06, 0.02, abs(P.y - 5.62));
+    }
+    return vec3(0.01);
 }
 
 vec3 gasStation(vec2 p, float t) {
-    float fw = 1.5 / uRes.y;
-    float hy = -0.06;
-    float e = p.y - hy;
+    Cam cam = makeCam(vec3(-3.0, 2.6, -30.0), 0.10, 0.02);
+    vec3 rd = camDir(cam, p);
+    vec3 ro = cam.ro;
+    vec3 fogc = vec3(0.010, 0.014, 0.022);
 
-    // 空と遠くの木立
-    vec3 col = mix(vec3(0.018, 0.036, 0.046), vec3(0.004, 0.006, 0.014), smoothstep(0.0, 0.40, e));
-    col += stars(p, t, 0.5 * smoothstep(0.18, 0.42, e));
-    float tree = hy + 0.022 + 0.030 * fbm(vec2(p.x * 5.0, 2.0)) + 0.016 * fbm(vec2(p.x * 22.0, 5.0));
-    if (p.y >= hy && p.y < tree) col = vec3(0.005, 0.009, 0.009);
-    // 遠くの家の灯り
+    // 空と星、遠くの林
+    float up = rd.y;
+    vec3 col = mix(vec3(0.035, 0.040, 0.050), vec3(0.003, 0.005, 0.014), pow(smoothstep(-0.02, 0.40, up), 0.6));
+    col += stars(p, t, 0.45 * smoothstep(0.10, 0.30, up));
+    float tz = (55.0 - ro.z) / rd.z;
+    if (tz > 0.0) {
+        vec3 T = ro + rd * tz;
+        float th = 7.0 + 5.0 * fbm(vec2(T.x * 0.05, 1.0)) + 3.0 * fbm(vec2(T.x * 0.25, 4.0));
+        if (T.y < th && T.y > 0.0) col = vec3(0.004, 0.007, 0.007) + vec3(0.02, 0.03, 0.03) * exp(-abs(T.x) / 25.0) * smoothstep(th, 0.0, T.y) * 0.5;
+    }
+
+    // 地面
+    float tg = rd.y < 0.0 ? -ro.y / rd.y : 1e9;
+    vec3 n; int id; vec3 hc;
+    float tb = gsTrace(ro, rd, n, id, hc);
+    float thit = min(tb, tg);
+    if (thit < 1e8) {
+        vec3 P = ro + rd * thit;
+        vec3 c;
+        if (tg < tb) {
+            // 地面：手前は道路（濡れたアスファルト）、奥は敷地のコンクリート
+            bool lot = P.z > -11.0 && P.z < 17.0 && abs(P.x) < 20.0;
+            bool road = P.z < -13.0 && P.z > -21.0;
+            vec3 alb = lot ? vec3(0.13, 0.13, 0.13) * (0.8 + 0.3 * vnoise(P.xz * 1.5)) : vec3(0.035, 0.035, 0.038);
+            if (road) {
+                alb = vec3(0.03, 0.03, 0.033) * (0.8 + 0.4 * vnoise(P.xz * 3.0));
+                float fwz = thit / HF / uRes.y * 1.5;
+                float line = boxLine(P.z + 17.0, 0.07, fwz * 4.0) * step(0.5, fract(P.x / 6.0));
+                alb = mix(alb, vec3(0.6, 0.55, 0.4), line);
+            }
+            if (lot) {
+                // 給油機の足元の駐車枠
+                float fwx = thit / HF / uRes.y * 1.5;
+                float lines = boxLine(abs(P.x) - 3.5, 0.06, fwx * 3.0) * step(abs(P.z), 4.5) + boxLine(abs(P.x) - 8.5, 0.06, fwx * 3.0) * step(abs(P.z), 4.5);
+                alb = mix(alb, vec3(0.5, 0.5, 0.48), clamp(lines, 0.0, 1.0));
+            }
+            c = alb * (gsLight(P, vec3(0.0, 1.0, 0.0)) + 0.01);
+            // 道の街灯（ナトリウム）の下の明るい輪
+            float lx = mod(P.x - 17.0 + 17.0, 34.0) - 17.0;
+            c += alb * vec3(1.0, 0.55, 0.22) * 2.6 * exp(-(lx * lx + pow(P.z + 12.0, 2.0)) / 45.0);
+            // 濡れた面に屋根と看板が映る
+            float wet = road ? 0.16 : (lot ? 0.10 : 0.12);
+            vec3 rr = reflect(rd, vec3(0.0, 1.0, 0.0));
+            rr.xz += (vec2(vnoise(P.xz * 4.0), vnoise(P.xz * 4.0 + 7.0)) - 0.5) * 0.12;
+            vec3 n2; int id2; vec3 hc2;
+            float t2 = gsTrace(P + vec3(0.0, 0.01, 0.0), rr, n2, id2, hc2);
+            float fres = 0.15 + 0.85 * pow(1.0 - max(-rd.y, 0.0), 5.0);
+            if (t2 < 1e8) {
+                vec3 Q = P + rr * t2;
+                vec3 rc = id2 == 1 ? gsCanopyEmit(Q, n2) : (id2 == 5 ? vec3(0.9, 0.95, 1.0) * 0.5 : (id2 == 4 && n2.z < -0.5 ? vec3(1.0, 0.8, 0.55) * 0.35 : vec3(0.0)));
+                c += rc * wet * fres;
+            }
+        } else if (id == 1) {
+            c = gsCanopyEmit(P, n);
+        } else if (id == 2) {
+            c = vec3(0.16, 0.16, 0.17) * (gsLight(P, n) + 0.02);
+        } else if (id == 3) {
+            vec3 alb = vec3(0.22, 0.23, 0.23);
+            c = alb * (gsLight(P, n) + 0.03);
+            if (abs(n.x) > 0.5) {
+                // 給油機の画面と、ノズルの影
+                vec2 lq = vec2(P.z - hc.z, P.y);
+                float scr = step(abs(lq.x), 0.32) * step(abs(lq.y - 1.25), 0.15);
+                c = mix(c, vec3(0.3, 0.9, 0.7) * 0.6, scr);
+                c *= 1.0 - 0.6 * step(abs(lq.y - 0.75), 0.08) * step(abs(lq.x), 0.4);
+            }
+        } else if (id == 4) {
+            vec3 alb = vec3(0.30, 0.30, 0.31);
+            c = alb * (gsLight(P, n) + 0.01);
+            if (n.z < -0.5) {
+                float win = step(0.45, P.y) * step(P.y, 2.7) * step(abs(P.x - 4.0), 6.8);
+                float mull = boxLine(fract((P.x - 4.0) / 1.7) - 0.5, 0.03, 0.02);
+                vec3 inside = vec3(1.0, 0.86, 0.66) * (0.55 + 0.25 * vnoise(vec2(P.x * 0.8, 3.0)));
+                c = mix(c, inside * (1.0 - 0.8 * mull), win);
+                c += vec3(0.95, 0.97, 1.0) * 0.6 * smoothstep(0.12, 0.05, abs(P.y - 3.3)) * step(abs(P.x - 4.0), 6.0);   // 庇の灯り
+            }
+        } else if (id == 5) {
+            c = vec3(0.02);
+            if (n.z < -0.5) {
+                // 看板：上に色帯、下に値段の数字（ただの光る区画）
+                vec2 lq = vec2(P.x - hc.x, P.y - hc.y);
+                c = vec3(0.85, 0.90, 0.92) * 0.45;
+                c = mix(c, vec3(0.15, 0.85, 0.75) * 0.8, step(1.2, lq.y));
+                for (int r = 0; r < 3; r++) {
+                    float ry = 0.55 - float(r) * 0.75;
+                    float row = step(abs(lq.y - ry), 0.24) * step(abs(lq.x + 0.15), 0.95);
+                    c = mix(c, vec3(0.02, 0.02, 0.02), row);
+                    vec2 dg = vec2(fract((lq.x + 1.1) / 0.42), (lq.y - ry) / 0.24);
+                    float seg = step(abs(dg.x - 0.5), 0.28) * (step(0.75, abs(dg.y)) + step(abs(dg.y), 0.1) + step(0.62, abs(dg.x - 0.5) * 2.2));
+                    c += vec3(1.0, 0.25, 0.12) * 0.9 * row * clamp(seg, 0.0, 1.0) * step(hash11(floor((lq.x + 1.1) / 0.42) + float(r) * 3.0), 0.9);
+                }
+            }
+        } else {
+            c = vec3(0.03, 0.03, 0.03) * (gsLight(P, n) + 0.02);
+        }
+        float fog = 1.0 - exp(-thit / 260.0);
+        col = mix(c, fogc, fog);
+    }
+    // 屋根の光が夜気ににじむ
+    col += vec3(0.9, 0.97, 1.0) * 0.045 * scatter(ro, rd, GS_CAN_C - vec3(0.0, 0.8, 0.0), thit, 7.0);
+    col += vec3(1.0, 0.8, 0.55) * 0.02 * scatter(ro, rd, vec3(4.0, 1.5, 9.8), thit, 3.0);
+
+    // 道の向こう側に並ぶ街灯
+    for (int k = -4; k <= 4; k++) {
+        vec2 L; float z;
+        if (camProj(cam, vec3(float(k) * 34.0 + 17.0, 8.0, -12.0), L, z)) {
+            vec2 B; float zb;
+            camProj(cam, vec3(float(k) * 34.0 + 17.0, 0.0, -12.0), B, zb);
+            float pole = boxLine(p.x - L.x, 0.10 * HF / z, 1.5 / uRes.y) * step(B.y, p.y) * step(p.y, L.y);
+            col = mix(col, vec3(0.012, 0.010, 0.010), pole * 0.9);
+            col += glowSprite(p, L, 0.22 * HF / z, vec3(1.0, 0.58, 0.25), 1.5 * exp(-z / 200.0));
+        }
+    }
+    // 前の道を時々車が通る（車体と前照灯・尾灯）
     {
-        vec2 g = vec2(p.x, p.y - hy) / (uCell * 1.2);
-        vec2 id = floor(g);
-        float h = hash21(id + 71.0);
-        if (id.y >= 0.0 && id.y <= 1.0 && h > 0.86)
-            col += vec3(1.0, 0.70, 0.40) * 0.25 * blob(vec2(p.x, p.y - hy) - (id + 0.5) * uCell * 1.2, uCell * 0.3);
-    }
-
-    // 地面（アスファルト。少し濡れている）
-    if (p.y < hy) col = vec3(0.009, 0.010, 0.011) + 0.006 * vnoise(p * vec2(60.0, 140.0));
-
-    // 屋根の下の明るさ
-    vec3 fl = vec3(0.78, 1.0, 0.94);
-    float pool = exp(-pow((p.x - 0.08) / 0.50, 2.0) - pow((p.y + 0.15) / 0.10, 2.0));
-    if (p.y < hy) col += fl * 0.17 * pool;
-
-    // 左の街灯（ナトリウム灯）
-    vec3 sod = vec3(1.0, 0.55, 0.20);
-    col += sod * 0.9 * blob(p - vec2(-0.74, 0.22), uCell * 0.6);
-    col += sod * 0.05 * exp(-length((p - vec2(-0.74, 0.22)) * vec2(1.0, 1.4)) / 0.06);
-    col = mix(col, vec3(0.012), boxF(p, vec2(-0.74, 0.05), vec2(0.004, 0.17), fw));
-    if (p.y < hy) col += sod * 0.12 * exp(-pow((p.x + 0.70) / 0.18, 2.0) - pow((p.y + 0.20) / 0.07, 2.0));
-
-    // 奥の売店（大きな窓に暖かい灯り）
-    col = mix(col, vec3(0.030, 0.032, 0.034), boxF(p, vec2(0.16, 0.015), vec2(0.24, 0.075), fw));
-    {
-        float win = boxF(p, vec2(0.16, -0.005), vec2(0.21, 0.035), fw);
-        float mull = boxLine(fract((p.x - 0.16) / 0.06) - 0.5, 0.04, 0.02);
-        col = mix(col, vec3(1.0, 0.90, 0.72) * 0.55 * (1.0 - 0.7 * mull), win);
-        col += vec3(1.0, 0.90, 0.72) * 0.04 * exp(-length((p - vec2(0.16, -0.01)) * vec2(0.6, 1.5)) / 0.12);
-    }
-    // 柱と給油機
-    float pillars[3] = float[3](-0.26, 0.10, 0.44);
-    for (int i = 0; i < 3; i++) {
-        float x = pillars[i];
-        float m = boxF(p, vec2(x, -0.035), vec2(0.011, 0.122), fw);
-        vec3 pc = vec3(0.10, 0.11, 0.11) + fl * 0.10 * smoothstep(0.011, -0.011, p.x - x);
-        col = mix(col, pc, m);
-    }
-    float pumps[2] = float[2](-0.08, 0.27);
-    for (int i = 0; i < 2; i++) {
-        float x = pumps[i];
-        float m = boxF(p, vec2(x, -0.115), vec2(0.026, 0.045), fw);
-        col = mix(col, vec3(0.42, 0.45, 0.45) * (0.75 + 0.5 * smoothstep(0.026, -0.026, p.x - x)), m);
-        col = mix(col, vec3(0.75, 0.12, 0.10) * 0.6, boxF(p, vec2(x, -0.080), vec2(0.026, 0.006), fw));
-        col += vec3(0.30, 1.0, 0.55) * 0.55 * boxF(p, vec2(x, -0.105), vec2(0.012, 0.006), fw);
-    }
-
-    // 屋根の裏の蛍光灯（1本だけ時々ちらつく）
-    for (int i = 0; i < 7; i++) {
-        float x = -0.36 + float(i) * 0.14;
-        float on = 1.0;
-        if (i == 4 && fract(t / 11.0) > 0.82) on = 0.25 + 0.75 * step(0.45, hash11(floor(t * 13.0)));
-        col = mix(col, fl * 1.6 * on, boxF(p, vec2(x, 0.101), vec2(0.045, 0.008), fw));
-        col += fl * 0.10 * on * exp(-length((p - vec2(x, 0.10)) * vec2(0.8, 2.0)) / 0.05);
-        // 濡れた地面に映る
-        if (p.y < hy) col += fl * 0.06 * on * exp(-pow((p.x - x) / 0.03, 2.0)) * exp(-(hy - p.y) / 0.10) * pool;
-    }
-    // 屋根の正面（赤い帯）
-    float fas = boxF(p, vec2(0.08, 0.135), vec2(0.50, 0.025), fw);
-    vec3 fc = vec3(0.13, 0.14, 0.14) + vec3(0.80, 0.10, 0.08) * 0.75 * boxF(p, vec2(0.08, 0.140), vec2(0.50, 0.007), fw);
-    col = mix(col, fc, fas);
-    // 屋根の上にもれる光
-    col += fl * 0.025 * exp(-pow((p.x - 0.08) / 0.45, 2.0)) * smoothstep(0.30, 0.16, p.y) * step(0.16, p.y);
-
-    // 値段の看板（文字の代わりに光る棒）
-    vec2 sc = vec2(0.72, 0.25);
-    col = mix(col, vec3(0.012), boxF(p, vec2(0.72, 0.06), vec2(0.005, 0.14), fw));
-    col = mix(col, vec3(1.0, 0.86, 0.55) * 0.9, boxF(p, sc, vec2(0.06, 0.07), fw));
-    col = mix(col, vec3(0.85, 0.12, 0.10) * 0.8, boxF(p, sc + vec2(0.0, 0.055), vec2(0.06, 0.016), fw));
-    for (int r = 0; r < 3; r++)
-        col = mix(col, vec3(0.06, 0.05, 0.04), boxF(p, sc + vec2(0.010, 0.022 - float(r) * 0.030), vec2(0.035, 0.007), fw));
-    col += vec3(1.0, 0.80, 0.50) * 0.05 * exp(-length(p - sc) / 0.10);
-
-    // 灯りに集まる虫
-    for (int i = 0; i < 10; i++) {
-        float fi = float(i);
-        vec2 c = vec2(-0.30 + 0.07 * fi, 0.07 + 0.02 * sin(fi * 1.3));
-        c += 0.025 * vec2(sin(t * (0.9 + 0.3 * hash11(fi)) + fi * 2.0), cos(t * (1.3 + 0.4 * hash11(fi + 9.0)) + fi));
-        col += fl * 0.6 * blob(p - c, uCell * 0.25);
-    }
-
-    // 手前の道と、時々通る車
-    float roadY = -0.30;
-    if (p.y < roadY) {
-        col = mix(col, vec3(0.007, 0.007, 0.009), 0.85);
-        col += vec3(0.6, 0.6, 0.55) * 0.12 * boxF(p, vec2(0.0, roadY - 0.004), vec2(2.0, 0.0015), fw);
-    }
-    for (int i = 0; i < 2; i++) {
-        float dir = i == 0 ? 1.0 : -1.0;
-        float per = i == 0 ? 13.0 : 17.0;
-        float ph = fract((t + float(i) * 6.0) / per);
-        float cx = dir * (-1.6 + ph * 3.2 * 1.2);
-        float cy = i == 0 ? -0.36 : -0.42;
-        vec2 d = vec2((p.x - cx) * dir, p.y - cy);   // d.x が正 = 車の前
-        // 前照灯の光（路面を照らす）
-        float beam = smoothstep(0.0, 0.02, d.x) * exp(-d.x / 0.25) * exp(-pow(d.y / (0.012 + 0.10 * max(d.x, 0.0)), 2.0));
-        col += vec3(1.0, 0.92, 0.78) * 0.35 * beam;
-        // 車体の影と灯り
-        col = mix(col, vec3(0.020, 0.020, 0.024), boxF(d, vec2(0.0, 0.018), vec2(0.075, 0.022), fw));
-        col += vec3(1.0, 0.95, 0.85) * 1.2 * blob(d - vec2(0.075, 0.010), uCell * 0.4);
-        col += vec3(1.0, 0.10, 0.06) * 0.9 * blob(d - vec2(-0.075, 0.014), uCell * 0.35);
+        float per = 23.0;
+        float ph = mod(t, per);
+        float cx = -45.0 + ph * 14.0;
+        float dirn = 1.0;
+        vec3 cc = vec3(cx, 0.75, -15.5);
+        vec3 nn;
+        float tc = iBox(ro, rd, cc, vec3(2.2, 0.7, 0.9), nn);
+        if (tc > 0.0 && tc < thit) {
+            vec3 P = ro + rd * tc;
+            vec3 c = vec3(0.04, 0.045, 0.05) * (gsLight(P, nn) + 0.02);
+            if (nn.y > 0.5 || P.y > 1.1) c += vec3(0.9, 0.97, 1.0) * 0.08 * max(nn.y, 0.0);  // 屋根が光を映す
+            col = c;
+        }
+        vec2 L; float z;
+        if (camProj(cam, cc + vec3(2.25 * dirn, -0.1, -0.6), L, z)) col += glowSprite(p, L, 0.10 * HF / z, vec3(1.0, 0.95, 0.85), 2.0);
+        if (camProj(cam, cc + vec3(2.25 * dirn, -0.1, 0.6), L, z) && tc < 0.0) col += glowSprite(p, L, 0.10 * HF / z, vec3(1.0, 0.95, 0.85), 1.0);
+        if (camProj(cam, cc + vec3(-2.25 * dirn, 0.0, -0.6), L, z)) col += glowSprite(p, L, 0.07 * HF / z, vec3(1.0, 0.08, 0.04), 1.2);
+        // 前照灯が路面を照らす
+        if (tg < tb) {
+            vec3 P = ro + rd * tg;
+            vec2 d = vec2(P.x - (cx + 8.0), P.z + 15.5);
+            col += vec3(1.0, 0.95, 0.85) * 0.06 * exp(-dot(d / vec2(7.0, 2.2), d / vec2(7.0, 2.2)));
+        }
     }
     return col;
 }
 
-// ------------------------------------------------------------------
-// 真上から見た夜の高速（斜めに走る道を、車の灯りが行き来する）
-// ------------------------------------------------------------------
+// ================================================================
+// 真上から見た高速（作り直し）。斜め上空から、ビル街を貫く高速を見下ろしながら進む
+// ================================================================
+const float AH_CELL = 26.0;      // 街区の大きさ
+const float AH_ROAD = 22.0;      // 高速の半分の幅（ここにはビルを建てない）
+
+float ahHeight(vec2 id) {
+    float cx = (id.x + 0.5) * AH_CELL;
+    if (abs(cx) < AH_ROAD + AH_CELL * 0.5) return 0.0;
+    float h = hash21(id * 1.7 + 3.0);
+    float nearRoad = smoothstep(150.0, 30.0, abs(cx));
+    float park = step(0.93, hash21(id + 41.0));
+    return (6.0 + pow(h, 2.4) * (70.0 + 60.0 * nearRoad)) * (1.0 - park);
+}
+
+/// 街区ごとに、道路ぶん内側に縮めた箱を立てる
+float ahTrace(vec3 ro, vec3 rd, out vec3 n, out vec2 cid, out float bh) {
+    vec2 p = ro.xz / AH_CELL;
+    vec2 id = floor(p);
+    vec2 st = sign(rd.xz);
+    vec2 dt = abs(AH_CELL / rd.xz);
+    vec2 nb = (id + max(st, 0.0)) * AH_CELL;
+    vec2 tm = (nb - ro.xz) / rd.xz;
+    float t0 = 0.0;
+    for (int i = 0; i < 20; i++) {
+        float h = ahHeight(id);
+        if (h > 0.0) {
+            vec3 c = vec3((id.x + 0.5) * AH_CELL, h * 0.5, (id.y + 0.5) * AH_CELL);
+            vec3 hb = vec3(AH_CELL * 0.5 - 4.0 - 3.0 * hash21(id + 9.0), h * 0.5, AH_CELL * 0.5 - 4.0 - 3.0 * hash21(id + 19.0));
+            vec3 nn;
+            float tb = iBox(ro, rd, c, hb, nn);
+            if (tb > 0.0) { n = nn; cid = id; bh = h; return tb; }
+        }
+        float tn = min(tm.x, tm.y);
+        if (ro.y + rd.y * tn < 0.0) break;   // 地面より下に出たら終わり
+        if (tm.x < tm.y) { tm.x += dt.x; id.x += st.x; } else { tm.y += dt.y; id.y += st.y; }
+        t0 = tn;
+    }
+    return -1.0;
+}
+
 vec3 aerialHighway(vec2 p, float t) {
-    float ang = 0.42;
-    vec2 q = mat2(cos(ang), sin(ang), -sin(ang), cos(ang)) * p;   // q.x = 道を横切る向き、q.y = 道に沿う向き
-    float fw = 1.5 / uRes.y;
-    const float LW = 0.034;          // 車線の幅（1車線 3.5m くらい）
-    const float MED = 0.010;         // 中央分離帯の半分
-    float roadHW = MED + 3.0 * LW + 0.010;
-    float ax = abs(q.x);
+    float s = t * 9.0;
+    Cam cam = makeCam(vec3(-10.0, 240.0, s - 80.0), 0.05, 1.18);
+    vec3 ro = cam.ro, rd = camDir(cam, p);
+    vec3 haze = vec3(0.09, 0.055, 0.07);
+    float fpx = 1.5 / uRes.y;
 
-    // 地面と街区
-    vec3 col = vec3(0.010, 0.012, 0.012) + 0.012 * fbm(q * 7.0);
-    if (ax > roadHW + 0.025) {
-        vec2 g = q * vec2(7.0, 5.0);
-        vec2 id = floor(g), f = fract(g);
-        float h = hash21(id + 3.0);
-        float roof = smoothstep(0.06, 0.10, f.x) * smoothstep(0.94, 0.90, f.x) * smoothstep(0.06, 0.10, f.y) * smoothstep(0.94, 0.90, f.y);
-        col = mix(col, vec3(0.075, 0.072, 0.082) * (0.5 + 0.9 * h), roof * step(0.25, h));
-        vec2 lp = (id + 0.2 + 0.6 * hash22(id)) / vec2(7.0, 5.0);
-        col += vec3(1.0, 0.70, 0.40) * 0.55 * blob(q - lp, uCell * 0.35) * step(0.45, h);
-        // 街区のあいだの細い道の街灯
-        float sx = abs(fract(g.x) - 0.0) < 0.5 ? fract(g.x) : 1.0 - fract(g.x);
-        col += vec3(1.0, 0.58, 0.25) * 0.10 * exp(-pow(min(fract(g.x), 1.0 - fract(g.x)) / 0.05, 2.0)) * step(0.5, hash11(id.x));
-    }
-    // 道
-    float onRoad = smoothstep(roadHW + fw, roadHW - fw, ax);
-    col = mix(col, vec3(0.032, 0.032, 0.036) + 0.006 * vnoise(q * 200.0), onRoad);
-    col = mix(col, vec3(0.012, 0.016, 0.012), smoothstep(MED + fw, MED - fw, ax));    // 分離帯（植え込み）
-    float lines = boxLine(ax - (roadHW - 0.006), 0.0018, fw);
-    for (int l = 1; l < 3; l++) lines += boxLine(ax - (MED + float(l) * LW), 0.0016, fw) * pulseF(q.y, fw, 0.07, 0.03);
-    col += vec3(0.80, 0.80, 0.74) * 0.75 * lines * onRoad;
-
-    // 分離帯の街灯
-    float sp = 0.32;
-    float si = floor(q.y / sp + 0.5);
-    for (int j = -1; j <= 1; j++) {
-        float y = (si + float(j)) * sp;
-        vec2 d = q - vec2(0.0, y);
-        col += vec3(1.0, 0.56, 0.22) * 0.22 * exp(-dot(d, d) / (0.10 * 0.10)) * onRoad;
-        col += vec3(1.0, 0.70, 0.40) * 0.9 * blob(d - vec2(0.012, 0.0), uCell * 0.3);
-        col += vec3(1.0, 0.70, 0.40) * 0.9 * blob(d + vec2(0.012, 0.0), uCell * 0.3);
-    }
-
-    // 車（右側は上へ、左側は下へ）
-    for (int side = 0; side < 2; side++) {
-        float s = side == 0 ? 1.0 : -1.0;
-        for (int l = 0; l < 3; l++) {
-            float xc = s * (MED + (float(l) + 0.5) * LW);
-            if (abs(q.x - xc) > LW * 1.5) continue;
-            float v = 0.20 + 0.035 * float(2 - l) + 0.01 * float(side);
-            float uu = s * q.y - t * v;
-            float L = 0.24 + 0.05 * float(l);
-            float ci = floor(uu / L);
-            for (int j = -1; j <= 1; j++) {
-                float cc = ci + float(j);
-                float h = hash11(cc * 7.3 + float(l) * 31.0 + float(side) * 97.0);
-                if (h < 0.35) continue;
-                float len = h > 0.9 ? 0.040 : 0.020;            // 1割はトラック
-                float c = (cc + 0.5) * L + (hash11(h * 13.0) - 0.5) * 0.10;
-                float d = uu - c;                                  // 正 = 車の前
-                float x = q.x - xc;
-                // 前照灯が路面を照らす
-                float ahead = d - len;
-                float beam = smoothstep(0.0, 0.004, ahead) * exp(-ahead / 0.06) * exp(-pow(x / (0.007 + 0.30 * max(ahead, 0.0)), 2.0));
-                col += vec3(1.0, 0.92, 0.78) * 0.50 * beam;
-                // 車体
-                vec3 body = h > 0.9 ? vec3(0.10, 0.10, 0.10) : mix(vec3(0.06, 0.06, 0.07), vec3(0.14, 0.03, 0.03), step(0.75, hash11(h * 5.0)));
-                col = mix(col, body, boxF(vec2(x, d), vec2(0.0), vec2(0.0085, len), fw));
-                col = mix(col, body * 0.5, boxF(vec2(x, d), vec2(0.0, -len * 0.15), vec2(0.006, len * 0.35), fw));
-                col += vec3(1.0, 0.96, 0.88) * 1.1 * (blob(vec2(x - 0.006, d - len), uCell * 0.3) + blob(vec2(x + 0.006, d - len), uCell * 0.3));
-                col += vec3(1.0, 0.10, 0.06) * 0.7 * (blob(vec2(x - 0.006, d + len), uCell * 0.3) + blob(vec2(x + 0.006, d + len), uCell * 0.3));
-                col += vec3(1.0, 0.10, 0.06) * 0.05 * exp(-pow(x / 0.012, 2.0)) * exp(-max(-(d + len), 0.0) / 0.02) * step(d, -len);
+    // 空（遠くの地平線がにじむ）
+    vec3 col = mix(haze * 1.3, vec3(0.006, 0.008, 0.020), smoothstep(-0.05, 0.25, rd.y));
+    vec3 n; vec2 cid; float bh;
+    float tb = ahTrace(ro, rd, n, cid, bh);
+    float tg = rd.y < 0.0 ? -ro.y / rd.y : 1e9;
+    float th = tb > 0.0 ? min(tb, tg) : tg;
+    if (th < 1e8) {
+        vec3 P = ro + rd * th;
+        float pxw = th / HF * fpx;              // 1px が地面で何 m か
+        vec3 c;
+        if (tb > 0.0 && tb <= tg) {
+            if (n.y > 0.5) {
+                // 屋上：暗い。たまに赤い航空灯と設備の灯り
+                c = vec3(0.030, 0.028, 0.034) * (0.6 + 0.8 * hash21(cid));
+                vec2 lc = (cid + 0.5) * AH_CELL;
+                float blink = 0.5 + 0.5 * sin(t * 2.0 + hash21(cid) * 20.0);
+                if (bh > 55.0) c += vec3(1.0, 0.1, 0.05) * 1.6 * blink * smoothstep(1.4 + pxw, 1.4 - pxw, length(P.xz - lc));
+            } else {
+                // 壁：窓の格子（階 3.5m、間 3m）
+                float u = abs(n.x) > 0.5 ? P.z : P.x;
+                vec2 g = vec2(u / 3.0, P.y / 3.5);
+                vec2 gi = floor(g), gf = fract(g) - 0.5;
+                float lit = step(0.70, hash21(gi + cid * 13.0 + n.xz * 7.0));
+                float aa = max(pxw / 3.0, 0.03);
+                float win = smoothstep(0.32 + aa, 0.32 - aa, abs(gf.x)) * smoothstep(0.26 + aa, 0.26 - aa, abs(gf.y));
+                win = mix(win, 0.2, smoothstep(0.3, 0.8, aa));
+                vec3 wc = mix(vec3(1.0, 0.72, 0.42), vec3(0.8, 0.9, 1.0), step(0.7, hash21(gi * 1.3 + cid)));
+                c = vec3(0.012, 0.011, 0.014) + wc * 0.55 * win * lit * step(1.0, P.y) * step(P.y, bh - 1.0);
+                // 足元の通りの灯りが壁の下を照らす
+                c += vec3(1.0, 0.6, 0.3) * 0.05 * exp(-P.y / 6.0);
+            }
+        } else {
+            // 地面：一般道の格子、街灯、高速
+            vec2 q = P.xz;
+            float ax = abs(q.x);
+            c = vec3(0.010, 0.010, 0.012);
+            vec2 f = abs(fract(q / AH_CELL) - 0.5) * AH_CELL;   // 街区の中心からの距離
+            float street = smoothstep(AH_CELL * 0.5 - 5.0, AH_CELL * 0.5 - 4.0, max(f.x, f.y));
+            c += vec3(1.0, 0.62, 0.32) * 0.20 * street;
+            // 交差点の街灯
+            vec2 cr = abs(fract(q / AH_CELL + 0.5) - 0.5) * AH_CELL;
+            c += vec3(1.0, 0.65, 0.35) * 0.30 * exp(-dot(cr, cr) / 45.0);
+            if (ax < AH_ROAD + 2.0) {
+                // 高速：片側4車線、中央分離帯、路肩
+                c = vec3(0.022, 0.022, 0.025) + 0.006 * vnoise(q * 2.0);
+                float med = smoothstep(1.6 + pxw, 1.6 - pxw, ax);
+                c = mix(c, vec3(0.010, 0.016, 0.010), med);
+                float lines = boxLine(ax - (AH_ROAD - 1.0), 0.15, pxw);
+                for (int l = 1; l < 4; l++) lines += boxLine(ax - (2.0 + float(l) * 4.8), 0.12, pxw) * pulseF(q.y, pxw, 12.0, 4.0);
+                c += vec3(0.8, 0.8, 0.74) * 0.35 * clamp(lines, 0.0, 1.0);
+                // 照明柱の光の輪（分離帯から左右に）
+                float lz = mod(q.y, 40.0) - 20.0;
+                for (int sd = -1; sd <= 1; sd += 2) {
+                    vec2 d = vec2(q.x - float(sd) * 6.0, lz);
+                    c += vec3(1.0, 0.58, 0.24) * 0.28 * exp(-dot(d, d) / 90.0);
+                }
+                c = mix(c, vec3(0.006, 0.006, 0.007), step(AH_ROAD, ax));   // 防音壁の影
             }
         }
+        float fog = 1.0 - exp(-th / 900.0);
+        col = mix(c, haze, fog);
     }
 
-    // 道をまたぐ橋（上を別の車が横切る）
-    float by = 0.27;
-    float bridge = boxF(q, vec2(0.0, by), vec2(3.0, 0.024), fw);
-    col = mix(col, vec3(0.050, 0.050, 0.056), bridge);
-    col = mix(col, vec3(0.0), boxF(q, vec2(0.0, by - 0.030), vec2(3.0, 0.006), fw) * 0.6);   // 橋の影
-    col += vec3(0.7, 0.7, 0.65) * 0.30 * (boxLine(q.y - by - 0.021, 0.0016, fw) + boxLine(q.y - by + 0.021, 0.0016, fw));
-    for (int j = -3; j <= 3; j++) col += vec3(1.0, 0.70, 0.40) * 0.8 * blob(q - vec2(float(j) * 0.26 + 0.13, by + 0.022), uCell * 0.3);
-    for (int i = 0; i < 4; i++) {
-        float fi = float(i);
-        float dir = i < 2 ? 1.0 : -1.0;
-        float cx = dir * (mod(t * 0.17 + fi * 0.71, 3.0) - 1.5);
-        float cy = by + (dir > 0.0 ? -0.009 : 0.009);
-        vec2 d = vec2((q.x - cx) * dir, q.y - cy);
-        col += vec3(1.0, 0.96, 0.88) * 1.0 * blob(d - vec2(0.02, 0.0), uCell * 0.3);
-        col += vec3(1.0, 0.92, 0.78) * 0.15 * smoothstep(0.02, 0.025, d.x) * exp(-(d.x - 0.02) / 0.04) * exp(-pow(d.y / 0.008, 2.0));
-        col += vec3(1.0, 0.10, 0.06) * 0.6 * blob(d + vec2(0.02, 0.0), uCell * 0.3);
+    // 車の灯り：左側を奥へ（赤い尾灯）、右側を手前へ（白い前照灯）。車線ごとに速さが違う
+    for (int lane = 0; lane < 8; lane++) {
+        float sd = lane < 4 ? -1.0 : 1.0;
+        float li = float(lane % 4);
+        float x = sd * (4.4 + li * 4.8);
+        float v = (sd < 0.0 ? 1.0 : -1.0) * (24.0 + 5.0 * li + 3.0 * hash11(float(lane)));
+        float gap = 26.0 + 14.0 * hash11(float(lane) * 3.3);
+        // カメラの前にある車だけ、近い順に数台
+        float z0 = s - 60.0;
+        float k0 = floor((z0 - v * t) / gap);
+        for (int k = 0; k < 12; k++) {
+            float kk = k0 + float(k);
+            if (hash11(kk * 1.7 + float(lane) * 9.1) < 0.35) continue;
+            float z = kk * gap + v * t + gap * 0.5 * hash11(kk + float(lane));
+            vec2 L; float zc;
+            vec3 C = vec3(x, 1.2, z);
+            vec3 dummy; vec2 cc; float hh;
+            if (!camProj(cam, C, L, zc)) continue;
+            float occl = 1.0;
+            vec3 cl = sd < 0.0 ? vec3(1.0, 0.10, 0.05) : vec3(1.0, 0.92, 0.80);
+            float I = (sd < 0.0 ? 1.1 : 1.5) * exp(-zc / 900.0);
+            col += glowSprite(p, L, 1.1 * HF / zc, cl, I);
+            // 前照灯が前の路面を照らす
+            if (sd > 0.0) col += cl * 0.10 * exp(-dot((p - L - vec2(0.0, -2.5 * HF / zc)) / vec2(1.6 * HF / zc, 3.0 * HF / zc), (p - L - vec2(0.0, -2.5 * HF / zc)) / vec2(1.6 * HF / zc, 3.0 * HF / zc))) * exp(-zc / 900.0);
+        }
     }
     return col;
 }
 
-// ------------------------------------------------------------------
-// ネオンの街（赤い夜景。奥ほどゆっくり流れる）
-// ------------------------------------------------------------------
-vec3 neonCity(vec2 p, float t) {
-    float fw = 1.5 / uRes.y;
-    float hy = -0.06;
-    float e = p.y - hy;
+// ================================================================
+// ネオンの街（作り直し）。濡れた路地を歩く目の高さ。両側の壁に縦看板が並ぶ
+// ================================================================
+const float NC_W = 5.5;          // 路地の半分の幅
 
-    // 空：地平線は街の明かりで赤く、上は深い紫
-    vec3 col = mix(vec3(0.20, 0.035, 0.07), vec3(0.016, 0.008, 0.032), smoothstep(-0.02, 0.42, e));
-    float cl = fbm(vec2(p.x * 1.8 + t * 0.008, p.y * 7.0));
-    col += vec3(0.45, 0.07, 0.14) * 0.10 * smoothstep(0.45, 0.8, cl) * smoothstep(0.45, 0.05, e);
-    // サーチライト
-    {
-        vec2 o = vec2(0.45, -0.5);
-        float a = 0.35 * sin(t * 0.13) - 0.15;
-        vec2 dirv = vec2(sin(a), cos(a));
-        vec2 r = p - o;
-        float along = dot(r, dirv);
-        float across = abs(r.x * dirv.y - r.y * dirv.x);
-        col += vec3(0.55, 0.60, 0.85) * 0.05 * exp(-pow(across / (0.006 + along * 0.05), 2.0)) * smoothstep(0.0, 0.3, along) * step(0.0, e);
-    }
+vec3 ncNeon(float h) {
+    return h < 0.22 ? vec3(1.0, 0.18, 0.55) : h < 0.42 ? vec3(0.15, 0.85, 1.0) : h < 0.58 ? vec3(1.0, 0.45, 0.10)
+         : h < 0.72 ? vec3(0.65, 0.25, 1.0) : h < 0.86 ? vec3(0.25, 1.0, 0.55) : vec3(1.0, 0.92, 0.75);
+}
 
-    // ビルの層：奥・中・手前
-    for (int layer = 0; layer < 3; layer++) {
-        float fl = float(layer);
-        float speed = layer == 0 ? 0.004 : (layer == 1 ? 0.012 : 0.030);
-        float cw = layer == 0 ? 0.022 : (layer == 1 ? 0.050 : 0.110);
-        float hmax = layer == 0 ? 0.12 : (layer == 1 ? 0.24 : 0.36);
-        float base = hy - 0.02 - 0.10 * fl;
-        float x = p.x + t * speed + fl * 13.7;
-        float bi = floor(x / cw);
-        float lx = fract(x / cw);
-        float h1 = hash11(bi * 1.37 + fl * 17.0);
-        float w = 0.62 + 0.33 * hash11(bi * 2.9 + fl * 5.0);
-        float top = base + hmax * (0.25 + 0.75 * pow(h1, 1.6));
-        if (lx < w && p.y < top) {
-            col = layer == 0 ? vec3(0.070, 0.016, 0.040) : (layer == 1 ? vec3(0.026, 0.008, 0.020) : vec3(0.007, 0.004, 0.009));
-            // 窓
-            float cs = layer == 0 ? 0.012 : (layer == 1 ? 0.020 : 0.034);
-            vec2 g = vec2(lx * cw, p.y - base) / cs;
-            vec2 id = floor(g);
-            vec2 f = fract(g) - 0.5;
-            float hw = hash21(id + bi * 7.0 + fl * 101.0);
-            float lit = step(layer == 0 ? 0.80 : 0.70, hw);
-            vec3 wc = hw > 0.95 ? vec3(1.0, 0.35, 0.75) : (hw > 0.90 ? vec3(0.45, 0.95, 1.0) : vec3(1.0, 0.72, 0.48));
-            float aa = uCell * 0.35 / cs;
-            float win = layer == 0 ? blob(f * cs, uCell * 0.3) : smoothstep(0.30 + aa, 0.30 - aa, abs(f.x)) * smoothstep(0.26 + aa, 0.26 - aa, abs(f.y));
-            float inner = step(0.06, lx) * step(lx, w - 0.06) * step(p.y, top - cs);
-            col += wc * win * lit * inner * (layer == 0 ? 0.30 : 0.38);
-            // 縦のネオン管（ピンクか水色、時々ちらつく）
-            float hn = hash11(bi * 9.1 + fl * 3.3);
-            if (layer > 0 && hn > 0.55) {
-                vec3 nc = hn > 0.8 ? vec3(0.35, 0.95, 1.0) : vec3(1.0, 0.18, 0.55);
-                float flick = 1.0 - 0.7 * step(0.97, hash11(floor(t * 9.0) + bi));
-                float edge = boxLine(lx * cw - (w * cw - 0.004), 0.0015 * (1.0 + fl), fw);
-                col += nc * edge * smoothstep(top, top - 0.02, p.y) * smoothstep(base + 0.02, base + 0.08, p.y) * 0.9 * flick;
-                // 看板（壁に貼った光る四角）
-                float sy = base + (top - base) * (0.35 + 0.3 * hash11(bi * 4.7));
-                float sign = boxF(vec2(lx * cw, p.y), vec2(w * cw * 0.5, sy), vec2(w * cw * 0.30, 0.012 + 0.006 * fl), fw);
-                col = mix(col, nc * 0.55 * flick, sign * step(0.7, hash11(bi * 6.1 + fl)));
+/// 縦看板：壁から突き出た板。z ごとに1枚、左右交互にずらす
+vec3 ncSigns(vec3 ro, vec3 rd, float tmax, float t, out float tHit) {
+    tHit = tmax;
+    vec3 c = vec3(0.0);
+    float zs = 7.0;
+    float k0 = floor(ro.z / zs);
+    for (int k = 0; k < 22; k++) {
+        float kk = k0 + float(k);
+        for (int sd = -1; sd <= 1; sd += 2) {
+            float h = hash11(kk * 3.7 + float(sd) * 11.0);
+            if (h < 0.25) continue;
+            float z = kk * zs + (sd > 0 ? 2.5 : 0.0) + 2.0 * hash11(kk + 5.0 * float(sd));
+            float tz = (z - ro.z) / rd.z;
+            if (tz <= 0.0 || tz >= tHit) continue;
+            vec3 P = ro + rd * tz;
+            float out0 = NC_W - 1.3 - 0.6 * h;
+            float y0 = 3.0 + 1.5 * hash11(kk * 2.1 + float(sd)), y1 = y0 + 3.0 + 4.0 * hash11(kk * 5.3 + float(sd));
+            if (P.x * float(sd) > out0 && P.x * float(sd) < NC_W && P.y > y0 && P.y < y1) {
+                tHit = tz;
+                vec3 nc = ncNeon(hash11(kk * 9.1 + float(sd) * 3.0));
+                // 板の地の色と、縦に並ぶ文字（光る区画）
+                float u = (P.x * float(sd) - out0) / (NC_W - out0);
+                float v = (P.y - y0);
+                vec2 g = vec2(u * 2.0, v / 0.9);
+                vec2 gf = fract(g) - 0.5;
+                float glyph = step(abs(gf.x), 0.36) * step(abs(gf.y), 0.36) * step(0.35, hash21(floor(g) + kk * 7.0));
+                float frame = 1.0 - step(0.05, u) * step(u, 0.95) * step(0.08, v) * step(v, y1 - y0 - 0.08);
+                float flick = 1.0 - 0.7 * step(0.985, hash11(floor(t * 8.0) + kk * 3.0)) * step(0.8, h);
+                c = (nc * 0.06 + nc * 0.9 * glyph + nc * 0.5 * frame) * flick;
             }
         }
-        // 屋上の赤い航空灯
-        if (layer < 2 && h1 > 0.78) {
-            vec2 L = vec2((bi + w * 0.5) * cw - t * speed - fl * 13.7, top + 0.004);
-            float blink = 0.2 + 0.8 * smoothstep(0.5, 1.0, sin(t * 2.0 + bi));
-            col += vec3(1.0, 0.08, 0.06) * blink * 0.8 * blob(p - L, uCell * 0.35);
-        }
-        // 層の下に街のもや
-        if (layer == 1) col += vec3(0.55, 0.08, 0.20) * 0.06 * exp(-pow((p.y - (hy - 0.16)) / 0.06, 2.0));
-
-        // 中と手前のあいだを走る高架の電車
-        if (layer == 1) {
-            float ry = hy - 0.15 + 0.025 * sin(p.x * 1.2 + 0.6);
-            float rail = boxLine(p.y - ry, 0.004, fw);
-            col = mix(col, vec3(0.03, 0.02, 0.03), rail);
-            col += vec3(0.9, 0.3, 0.5) * 0.25 * boxLine(p.y - ry - 0.004, 0.0008, fw);
-            float tx = mod(t * 0.22, 4.5) - 2.2;      // 先頭の位置
-            float tl = 0.55;
-            float inTrain = step(tx - tl, p.x) * step(p.x, tx);
-            float body = boxLine(p.y - (ry + 0.014), 0.010, fw) * inTrain;
-            col = mix(col, vec3(0.05, 0.04, 0.05), body);
-            float wins = pulseF(p.x - tx, fw * 2.0, 0.018, 0.011) * boxLine(p.y - (ry + 0.016), 0.004, fw) * inTrain;
-            col += vec3(0.80, 1.0, 0.95) * 0.7 * wins;
-            col += vec3(1.0, 0.95, 0.85) * 1.0 * blob(p - vec2(tx, ry + 0.012), uCell * 0.4);
-        }
     }
-    // いちばん下の通りの光
-    col += vec3(1.0, 0.25, 0.40) * 0.08 * smoothstep(-0.30, -0.50, p.y);
+    return c;
+}
+
+/// 壁：店先の明かり、窓、横長の看板
+vec3 ncWall(vec3 P, float sd, float t) {
+    vec3 c = vec3(0.010, 0.009, 0.012);
+    float bz = floor(P.z / 9.0);
+    c += ncNeon(hash11(floor(P.z / 7.0) * 1.3 + sd * 3.0)) * 0.02 * smoothstep(12.0, 3.0, P.y);   // 看板の光が壁に回る
+    float h = hash11(bz * 4.1 + sd * 7.0);
+    // 1階の店先（暖かい光）
+    if (P.y < 2.8) {
+        float door = step(0.3, fract(P.z / 9.0)) * step(fract(P.z / 9.0), 0.9);
+        float pane = step(0.06, fract(P.z / 1.5)) * step(0.3, P.y);
+        float open = step(0.3, h);                                   // 閉まっている店はシャッターで暗い
+        float shop = step(0.04, fract(P.z / 9.0)) * step(fract(P.z / 9.0), 0.96);
+        vec3 tint = mix(vec3(1.0, 0.78, 0.50), ncNeon(h), 0.45);
+        c += tint * 0.16 * pane * shop * open * (0.5 + 0.5 * door) * smoothstep(2.8, 2.5, P.y) * (0.7 + 0.3 * smoothstep(0.3, 2.0, P.y));
+        c += vec3(0.05, 0.05, 0.06) * 0.25 * (1.0 - open) * step(0.5, fract(P.y * 6.0));
+        c += ncNeon(h) * 0.6 * smoothstep(0.08, 0.02, abs(P.y - 2.95)) * step(0.4, h);     // のれん・軒の光る帯
+    } else {
+        // 上の階の窓
+        vec2 g = vec2(P.z / 2.2, (P.y - 3.0) / 3.0);
+        vec2 gi = floor(g), gf = fract(g) - 0.5;
+        float lit = step(0.6, hash21(gi + sd * 31.0));
+        float win = step(abs(gf.x), 0.3) * step(abs(gf.y), 0.25);
+        c += mix(vec3(1.0, 0.7, 0.45), vec3(0.75, 0.85, 1.0), step(0.75, hash21(gi + 7.0))) * 0.22 * win * lit;
+        // 壁に貼った横長の看板
+        float sy = 4.0 + 6.0 * hash11(bz * 2.3 + sd);
+        float sg = step(abs(P.y - sy), 0.55) * step(abs(fract(P.z / 9.0) - 0.5), 0.3) * step(0.55, h);
+        c = mix(c, ncNeon(hash11(bz * 6.7 + sd)) * 0.8, sg);
+    }
+    return c;
+}
+
+vec3 ncScene(vec3 ro, vec3 rd, float t, out float th) {
+    vec3 col = vec3(0.0);
+    // 空（細い帯）
+    vec3 sky = vec3(0.05, 0.02, 0.06) + vec3(0.10, 0.03, 0.08) * exp(-max(rd.y, 0.0) * 4.0);
+    float tw = (sign(rd.x) * NC_W - ro.x) / rd.x;
+    float tg = rd.y < 0.0 ? -ro.y / rd.y : 1e9;
+    float tmax = min(tw > 0.0 ? tw : 1e9, tg);
+    vec3 P = ro + rd * tmax;
+    if (tmax == tw && P.y > 22.0 + 10.0 * hash11(floor(P.z / 9.0) + sign(rd.x))) tmax = 1e9;   // 屋根より上は空
+    th = min(tmax, 400.0);
+    float ts;
+    vec3 sc = ncSigns(ro, rd, th, t, ts);
+    if (ts < th) { th = ts; col = sc; }
+    else if (tmax < 1e8) {
+        P = ro + rd * tmax;
+        col = tmax == tw ? ncWall(P, sign(rd.x), t) : vec3(0.012, 0.011, 0.013);
+    } else col = sky;
+    return col;
+}
+
+vec3 neonCity(vec2 p, float t) {
+    float s = t * 1.3;
+    Cam cam = makeCam(vec3(-0.3 + 0.25 * sin(t * 0.07), 1.65 + 0.015 * sin(t * 3.6), s), 0.03 * sin(t * 0.05), -0.07);
+    vec3 ro = cam.ro, rd = camDir(cam, p);
+    float th;
+    vec3 col = ncScene(ro, rd, t, th);
+    vec3 fogc = vec3(0.07, 0.025, 0.065);
+    if (rd.y < 0.0 && th == -ro.y / rd.y) {
+        // 濡れた石畳：看板と店先が映る
+        vec3 P = ro + rd * th;
+        vec3 rr = reflect(rd, vec3(0.0, 1.0, 0.0));
+        rr.x += (vnoise(P.xz * 3.0) - 0.5) * 0.04;
+        rr = normalize(rr);
+        float th2;
+        vec3 rc = ncScene(P + vec3(0.0, 0.01, 0.0), rr, t, th2);
+        float puddle = smoothstep(0.35, 0.6, fbm(P.xz * 0.35));
+        float fres = mix(0.25, 0.75, puddle) * (0.3 + 0.7 * pow(1.0 - max(-rd.y, 0.0), 3.0));
+        col = col + mix(rc, fogc, 1.0 - exp(-th2 / 70.0)) * fres;
+        // 石畳の目地
+        vec2 g = abs(fract(P.xz / vec2(0.6, 0.6)) - 0.5);
+        col *= 1.0 - 0.25 * (1.0 - puddle) * step(0.45, max(g.x, g.y));
+    }
+    // ネオンでにじむ湿った空気
+    col = mix(col, fogc * 2.0, 1.0 - exp(-th / 45.0));
+    col += vec3(0.25, 0.08, 0.20) * 0.06 * exp(-abs(p.x) * 2.5) * smoothstep(-0.1, 0.2, p.y) * (1.0 - exp(-th / 30.0));
     return col;
 }
 
