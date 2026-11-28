@@ -12,6 +12,8 @@ static class Program
         try
         {
             if (args.Length > 0 && args[0] == "--snapshot") return Snapshot(args);
+            if (args.Length > 0 && args[0] == "--snapshot-plan") return Snapshot(args);
+            if (args.Length > 0 && args[0] == "--widget-png") return Widget.SavePng(args);
             if (args.Length > 1 && args[0] == "--make-icon") { AppIcon.WriteIco(args[1]); return 0; }
             if (args.Length > 0 && args[0] == "--embed-test") return EmbedTest.Run();
 
@@ -37,12 +39,34 @@ static class Program
     /// </summary>
     static unsafe int Snapshot(string[] a)
     {
-        int scene = int.Parse(a[1]);
-        float[] times = a[2].Split(',').Select(s => float.Parse(s, CultureInfo.InvariantCulture)).ToArray();
-        int w = int.Parse(a[3]), h = int.Parse(a[4]);
-        string outp = a[5];
-        float pitch = a.Length > 6 ? float.Parse(a[6], CultureInfo.InvariantCulture) : 11f;
+        // --snapshot-plan 計画ファイル 幅 高さ 出力の頭
+        //   計画ファイルは1行1コマ：時刻 シーンA シーンB 混ぜ具合 ドット間隔（動画の合成用。名前は通し番号）
+        bool plan = a[0] == "--snapshot-plan";
+        var frames = new List<Renderer.Frame>();
+        int w, h; string outp; bool seq; int scene = 0;
         bool mono = a.Contains("--mono");
+        if (plan)
+        {
+            w = int.Parse(a[2]); h = int.Parse(a[3]); outp = a[4]; seq = true;
+            foreach (var line in File.ReadAllLines(a[1]))
+            {
+                var f = line.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+                if (f.Length < 5) continue;
+                float P(int i) => float.Parse(f[i], CultureInfo.InvariantCulture);
+                frames.Add(new Renderer.Frame { Time = P(0), SceneA = int.Parse(f[1]), SceneB = int.Parse(f[2]), Mix = P(3), Pitch = P(4), Exposure = 2.4f, Glow = 0.10f, Mono = mono });
+            }
+        }
+        else
+        {
+            scene = int.Parse(a[1]);
+            float[] times = a[2].Split(',').Select(s => float.Parse(s, CultureInfo.InvariantCulture)).ToArray();
+            w = int.Parse(a[3]); h = int.Parse(a[4]);
+            outp = a[5];
+            float pitch = a.Length > 6 && !a[6].StartsWith("--") ? float.Parse(a[6], CultureInfo.InvariantCulture) : 11f;
+            seq = a.Contains("--seq");  // 動画用：時刻ではなく通し番号で名前を付ける
+            foreach (float t in times)
+                frames.Add(new Renderer.Frame { SceneA = scene, SceneB = scene, Mix = 0, Time = t, Pitch = pitch, Exposure = 2.4f, Glow = 0.10f, Mono = mono });
+        }
 
         IntPtr hwnd = GlWindow.Create(N.WS_POPUP, N.WS_EX_TOOLWINDOW, 0, 0, 64, 64, IntPtr.Zero);
         IntPtr dc = N.GetDC(hwnd);
@@ -64,9 +88,10 @@ static class Program
         if (GL.CheckFramebufferStatus(GL.FRAMEBUFFER) != GL.FRAMEBUFFER_COMPLETE) throw new Exception("FBO 不完全");
 
         byte[] px = new byte[w * h * 4];
-        foreach (float t in times)
+        int idx = 0;
+        foreach (var fr in frames)
         {
-            var fr = new Renderer.Frame { SceneA = scene, SceneB = scene, Mix = 0, Time = t, Pitch = pitch, Exposure = 2.4f, Glow = 0.10f, Mono = mono };
+            float t = fr.Time;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             r.Render(0, 0, w, h, 0, fr, fbo);
             GL.Finish();
@@ -82,7 +107,7 @@ static class Program
                 System.Runtime.InteropServices.Marshal.Copy(px, src, bd.Scan0 + y * bd.Stride, w * 4);
             }
             bmp.UnlockBits(bd);
-            string file = $"{outp}_s{scene}_t{t:0}.png";
+            string file = seq ? $"{outp}_{idx++:00000}.png" : $"{outp}_s{scene}_t{t:0}.png";
             bmp.Save(file, ImageFormat.Png);
             Log.Write($"保存 {file}（描画 {ms:0.0} ms）");
         }

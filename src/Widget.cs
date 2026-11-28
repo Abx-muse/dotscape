@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
@@ -56,6 +57,31 @@ sealed class Widget
     }
 
     string Sig() => $"{S.Scene}|{S.Pitch}|{S.Paused}|{hover}|{pressed}";
+
+    /// <summary>
+    /// --widget-png 出力 倍率 シーン ドット間隔 停止(0/1) ホバー 押下
+    /// 状態を指定してパネルだけを透明 PNG に描く（告知動画の合成用）。ホバー・押下の番号は
+    /// シーン 0〜9、順番に流す 30、一時停止 31、ドットの細かさ 40〜43、なし -1。
+    /// </summary>
+    public static int SavePng(string[] a)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        var s = new Settings { Scene = int.Parse(a[3]), Pitch = float.Parse(a[4], inv), Paused = a[5] == "1" };
+        var wd = new Widget(s) { k = float.Parse(a[2], inv), hover = int.Parse(a[6]), pressed = int.Parse(a[7]) };
+        wd.poll.Stop();
+        using var bmp = new Bitmap(wd.W, wd.H, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.Clear(Color.Transparent);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.ScaleTransform(wd.k, wd.k);
+            wd.Draw(g);
+        }
+        bmp.Save(a[1], ImageFormat.Png);
+        return 0;
+    }
 
     // ---------------- 描画スレッドから読む ----------------
 
@@ -447,7 +473,7 @@ sealed class Widget
         float x = (pt.X - r.X) / k, y = (pt.Y - r.Y) / k;
         if (msg == 0x200)
         {
-            int hv = inside ? HitAt(x, y) : -1;
+            int hv = inside && !IconHot(list) ? HitAt(x, y) : -1; // アイコンの上ではパネルは反応しない（押すときと同じくアイコンが勝つ）
             if (hv != hover) { hover = hv; Render(); }
             return false;
         }
