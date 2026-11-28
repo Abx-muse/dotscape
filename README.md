@@ -6,6 +6,16 @@ PC のホーム画面（デスクトップ）に置く、動く壁紙。夜の�
 
 [Claude Code](https://claude.com/claude-code) と相談しながら作った。
 
+## ダウンロード
+
+[Releases](https://github.com/Abx-muse/dotscape/releases/latest) から `Dotscape-v1.0.0-win-x64.zip` を落として展開し、`Dotscape.exe` を開く。.NET などを別に入れる必要はない（全部入りの exe・約46MB）。
+
+署名していないので、初回に SmartScreen の警告が出ることがある。そのときは「詳細情報」→「実行」。
+
+Windows 11（25H2 で動作を確認。それより前のデスクトップの形に貼るコードもあるけど、そっちは試していない）と、OpenGL 3.3 が動く GPU が要る。
+
+起動するとタスクトレイに入る。右クリックでメニュー、ダブルクリックで壁紙とウィンドウを切り替える。ウィンドウでは F11 で全画面、←→ でシーン、Space で一時停止。
+
 ## シーン
 
 | | |
@@ -21,21 +31,21 @@ PC のホーム画面（デスクトップ）に置く、動く壁紙。夜の�
 ## できること
 
 - デスクトップのアイコンの裏で動く（壁紙として表示）。ウィンドウや全画面でも見られる
-- デスクトップに操作パネルを置ける。シーン、一時停止、ドットの細かさをクリックで変えられる。パネルもアイコンの裏にあって、アイコンと重なったところはアイコンが優先
+- デスクトップに操作パネルを置ける。シーン、一時停止、ドットの細かさをクリックで変えられる。パネルもアイコンの裏にあるけど、アイコンのすき間からそのまま押せる（重なったところはアイコンが優先）
 - 複数モニター対応。モニターごとの DPI に合わせてドットの大きさをそろえる
 - 最大化や全画面のアプリで隠れたモニターは描かない（GPU を使わない）
 - タスクトレイのメニューから、ドットの細かさ・動きの速さ・30/60fps・単色・Windows 起動時に始める、を切り替える
 
-## 動かす
+## 自分でビルドする
 
-Windows 11（25H2 で動作を確認。それより前のデスクトップの形に貼るコードもあるけど、そっちは試していない）と、[.NET 9 デスクトップランタイム](https://dotnet.microsoft.com/download/dotnet/9.0) が要る。OpenGL 3.3 が動く GPU ならたいてい動く。
+[.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0) が要る。
 
 ```powershell
-dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=none -o app
+dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o app
 .\app\Dotscape.exe
 ```
 
-起動するとタスクトレイに入る。右クリックでメニュー、ダブルクリックで壁紙とウィンドウを切り替える。ウィンドウでは F11 で全画面、←→ でシーン、Space で一時停止。
+.NET 9 デスクトップランタイムが入っている PC だけで使うなら、`--self-contained false` にすると exe が 350KB ほどになる。
 
 ## しくみ
 

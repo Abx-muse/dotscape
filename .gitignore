@@ -6,3 +6,6 @@ snap/
 dotscape-settings.json
 .vs/
 *.user
+
+dist/
+promo/
